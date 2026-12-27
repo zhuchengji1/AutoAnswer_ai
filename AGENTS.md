@@ -156,7 +156,17 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-`start.bat` 也兼容上一级目录的 `.venv`，用于已有开发环境。
+`start.bat` 也兼容上一级目录的 `.venv`，用于已有开发环境。新版 `start.bat` 会使用 `pyvenv.cfg` 记录的基础 Python，而不是直接启动可能被沙盒标记为低完整性的 `.venv\Scripts\python.exe`。
+
+### 快捷键没反应
+
+先确认日志里有 `热键已注册`。如果仍没反应，检查启动进程是否为低完整性（受沙盒/受限终端影响）：
+
+- 让用户从 **Windows 资源管理器双击 `start.bat`**，不要从低完整性终端或沙盒工作区终端启动；
+- 仍不行时右键 `start.bat` → “以管理员身份运行”；
+- 确认没有旧实例在后台（避免多个悬浮窗/热键钩子）。
+
+低完整性进程的全局键盘钩子通常收不到普通浏览器里的按键，但悬浮窗和 OCR 仍能正常启动。
 
 ### `DEEPSEEK_API_KEY is missing`
 

@@ -237,7 +237,7 @@ DEEPSEEK_API_KEY=sk-你的密钥
 .\start.bat
 ```
 
-也可以直接运行：
+也可以直接运行（在受限/沙盒终端中，`.venv\Scripts\python.exe` 可能被标记为低完整性，导致全局快捷键无效；此时请优先使用 `start.bat`）：
 
 ```powershell
 .\.venv\Scripts\python.exe main.py
@@ -335,7 +335,7 @@ DEEPSEEK_API_KEY=sk-你的密钥
 AutoAnswer_ai/
 ├── AGENTS.md             # AI Agent 自动部署说明
 ├── setup.bat             # 创建 .venv、安装依赖、生成 .env
-├── start.bat             # 启动桌面程序（优先使用项目内 .venv）
+├── start.bat             # 启动桌面程序（优先用 .venv 的基础 Python + 依赖，避开低完整性启动器）
 ├── verify_install.py     # 离线检查依赖和 Key（不调用 API）
 ├── requirements.txt      # Python 依赖
 ├── LICENSE               # MIT 许可证
@@ -391,6 +391,17 @@ AutoAnswer_ai/
 不会。答案和解析会保留到下一次识别或退出程序；底部状态栏只会显示“正在识别 / 已绑定窗口”等临时提示，不会覆盖答案解析。
 
 如果整个悬浮窗突然消失，通常是程序退出了。启动目录下的 `main.log` 会记录运行日志，`crash.log` 会记录原生崩溃；把控制台里的报错或这两个文件发给开发者即可排查。
+
+</details>
+
+<details>
+<summary><b>按了 Ctrl+Alt+B / Ctrl+F2 / Ctrl+F3 没反应怎么办？</b></summary>
+
+先确认控制台里有 `热键已注册: ...`。如果有，但仍没反应，通常是**进程完整性级别太低**导致的：
+
+- 某些沙盒目录会把 `.venv\Scripts\python.exe` 标记为 Low integrity；用它启动时，全局键盘钩子收不到普通浏览器里的按键；
+- 请从**资源管理器双击 `start.bat`**，不要从受限终端/沙盒终端启动。新版 `start.bat` 会使用 `pyvenv.cfg` 记录的基础 Python，并以普通权限（Medium integrity）启动；
+- 如果仍然不行，右键 `start.bat` → “以管理员身份运行”，并确认没有旧的程序实例在后台运行。
 
 </details>
 
