@@ -312,6 +312,7 @@ class DeepSeekSolver:
     ) -> Dict:
         """调用当前网页 AI 提供方，带重试机制"""
         last_error = None
+        fatal = False
 
         for attempt in range(self.MAX_RETRIES):
             try:
@@ -328,6 +329,13 @@ class DeepSeekSolver:
                 last_error = result.get('detail', '未知错误')
             except Exception as e:  # pylint: disable=broad-except
                 last_error = str(e)
+                if getattr(e, "no_retry", False):
+                    fatal = True
+                    logger.error(
+                        "检测到消息可能已发送但状态未确认，停止自动重试: %s",
+                        e,
+                    )
+                    break
                 logger.warning(f"AI调用失败 (尝试 {attempt + 1}/{self.MAX_RETRIES}): {e}")
 
             if attempt < self.MAX_RETRIES - 1:
@@ -339,7 +347,8 @@ class DeepSeekSolver:
         return {
             "answer": "?",
             "detail": f"网页AI失败: {last_error[:30]}",
-            "source": "error"
+            "source": "error",
+            "fatal": fatal,
         }
 
     def _call_api(

@@ -909,6 +909,18 @@ AI模式: {provider_mode_label(self.ai.provider_mode)}
                                     sample_number, item_max_samples,
                                     sample.get("source", "unknown")
                                 )
+                                if sample.get("fatal"):
+                                    logger.error(
+                                        "ChatGPT 发送状态未确认，已停止自动扫描；"
+                                        "请检查 ChatGPT 对话后重启程序"
+                                    )
+                                    fatal_message = (
+                                        "ChatGPT 发送状态未确认，已暂停扫描；"
+                                        "请检查对话后重启程序"
+                                    )
+                                    self._fatal_status_message = fatal_message
+                                    self.status_signal.emit(fatal_message)
+                                    self.paused = True
                                 answer = samples[0] if samples else sample
                                 break
                             samples.append(dict(sample))
@@ -986,6 +998,18 @@ AI模式: {provider_mode_label(self.ai.provider_mode)}
                                 self.answer_cache.pop(
                                     next(iter(self.answer_cache))
                                 )
+                        elif answer.get('fatal'):
+                            logger.error(
+                                "ChatGPT 发送状态未确认，已停止自动扫描；"
+                                "请检查 ChatGPT 对话后重启程序"
+                            )
+                            fatal_message = (
+                                "ChatGPT 发送状态未确认，已暂停扫描；"
+                                "请检查对话后重启程序"
+                            )
+                            self._fatal_status_message = fatal_message
+                            self.status_signal.emit(fatal_message)
+                            self.paused = True
 
                         logger.info(
                             "✅ 第%d题 答案: 【%s】 | 来源: %s | 耗时: %.2fs",
@@ -1017,7 +1041,11 @@ AI模式: {provider_mode_label(self.ai.provider_mode)}
 
             runtime = time.time() - self.start_time
             stats = f"运行: {int(runtime)}s | AI调用: {self.api_count}次 | 本地: {self.hit_count}次"
-            self.status_signal.emit(stats)
+            fatal_message = getattr(self, "_fatal_status_message", "")
+            if fatal_message:
+                self.status_signal.emit(fatal_message)
+            else:
+                self.status_signal.emit(stats)
 
         except Exception as e:
             logger.error(f"处理帧失败: {e}")

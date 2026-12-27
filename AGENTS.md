@@ -209,7 +209,8 @@ python -m venv .venv
 
 ## 修改代码时的注意点
 
-- 运行离线测试；至少通过 `test_case_mode.py`、`test_option_labels.py`、`test_question_types.py`、`test_deepseek_web_mode.py`。
+- 运行离线测试；至少通过 `test_case_mode.py`、`test_option_labels.py`、`test_question_types.py`、`test_deepseek_web_mode.py`、`test_chatgpt_web_mode.py`。
+- ChatGPT 长对话会虚拟化历史消息；判断是否收到新问题时必须使用页面消息 ID（`data-chatgpt-search-unit-key`），不要用可见 `userCount`/`assistantCount` 的增长。发送后无法确认的状态必须禁止自动重试/回退并暂停扫描，否则会把同一题重复发出很多次。复用对话前要等历史消息真正加载完。
 - 不要提交：`.env`、日志、`capture_region.json`、`window_target.json`、`overlay_position.json`、`case_state.json`、`autoanswer_screenshot_*.png` 或其他题目截图。
 - 当前默认配置是 `AUTO_START_SCANNING = False`、`AI_PROVIDER_MODE = "chatgpt_web_only"`、`SAME_QUESTION_MAX_SAMPLES = 1`。`start.bat` 在默认模式下会询问一次是否启用 DeepSeek 备选（10 秒默认不启用）；这是用户选择，不要替用户自动选 `Y`。用户已明确要求：
   - 默认每次运行新建一个 ChatGPT 对话，并用具体时间命名；同一次运行所有截图走同一个对话。只有用户明确要求时才复用指定的已有对话 URL。

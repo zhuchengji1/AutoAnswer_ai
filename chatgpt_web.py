@@ -38,8 +38,37 @@ class ChatGPTConversationUnavailable(ChatGPTWebError):
     """指定的 ChatGPT 对话无法打开或激活（可回退到新建对话）。"""
 
 
+class ChatGPTWebSubmissionUnconfirmed(ChatGPTWebError):
+    """消息可能已经发出，但无法确认接收/回复；禁止自动重发以免重复提问。"""
+
+    no_retry = True
+
+
 def _normalize_ws(text: str) -> str:
     return " ".join((text or "").replace("\u00a0", " ").split())
+
+
+def _message_role_ids(messages: Any, role: str) -> set:
+    result = set()
+    for message in messages or []:
+        if not isinstance(message, dict):
+            continue
+        if str(message.get("role") or "").lower() != role:
+            continue
+        message_id = str(message.get("id") or "").strip()
+        if message_id:
+            result.add(message_id)
+    return result
+
+
+def _last_message_for_role(messages: Any, role: str) -> Optional[Dict]:
+    for message in reversed(messages or []):
+        if (
+            isinstance(message, dict)
+            and str(message.get("role") or "").lower() == role
+        ):
+            return message
+    return None
 
 
 def _host_is_chatgpt(url: str) -> bool:
@@ -407,24 +436,46 @@ _CHATGPT_STATE_JS = r"""
     const text = textOf(contentNode);
     if (!text) continue;
     const container = node.closest("[data-message-id]");
+    const unitContainer = node.closest("[data-chatgpt-search-unit-key]");
     messages.push({
       role,
       text,
       id: (container && container.getAttribute("data-message-id"))
+        || (unitContainer && unitContainer.getAttribute(
+          "data-chatgpt-search-unit-key"
+        ))
         || node.getAttribute("data-message-id") || "",
     });
   }
   if (messages.length === 0) {
-    const turns = Array.from(document.querySelectorAll(
-      'article[data-testid*="conversation-turn"], '
-      + 'section[data-testid*="conversation-turn"], [data-chatgpt-search-unit-key]'
+    // 新版 ChatGPT 会话页使用 data-chatgpt-search-unit-key 标记每个消息，
+    // 格式为 "<turn-uuid>:<index>:<user|assistant>"。旧版才用
+    // article[data-testid*="conversation-turn"]。这里优先取新版，避免同时
+    // 命中父子节点造成消息重复。
+    let turns = Array.from(document.querySelectorAll(
+      "[data-chatgpt-search-unit-key]"
     )).filter(visible);
+    if (!turns.length) {
+      turns = Array.from(document.querySelectorAll(
+        'article[data-testid*="conversation-turn"], '
+        + 'section[data-testid*="conversation-turn"]'
+      )).filter(visible);
+    }
     for (const turn of turns) {
+      const unitKey = turn.getAttribute(
+        "data-chatgpt-search-unit-key"
+      ) || "";
       const roleNode = turn.querySelector("[data-message-author-role]");
       let role = (
         (roleNode && roleNode.getAttribute("data-message-author-role"))
         || turn.getAttribute("data-turn") || ""
       ).toLowerCase();
+      if (role !== "user" && role !== "assistant" && unitKey) {
+        const keyRole = (unitKey.split(":").pop() || "").toLowerCase();
+        if (keyRole === "user" || keyRole === "assistant") {
+          role = keyRole;
+        }
+      }
       if (role !== "user" && role !== "assistant") {
         const testId = turn.getAttribute("data-testid") || "";
         if (/-user$/i.test(testId)) role = "user";
@@ -439,7 +490,8 @@ _CHATGPT_STATE_JS = r"""
       messages.push({
         role,
         text,
-        id: turn.getAttribute("data-message-id")
+        id: unitKey
+          || turn.getAttribute("data-message-id")
           || turn.getAttribute("data-testid") || "",
       });
     }
@@ -553,6 +605,10 @@ class ChatGPTWebClient:
         self._session_chat_ready = False
         self._pending_fallback_title: Optional[str] = None
         self._fallback_conversation_title: Optional[str] = None
+        # 一旦某次发送可能已经提交但没等到确认，本次进程内不再自动发新消息，
+        # 防止 ChatGPT 已收到问题却因页面状态识别失败而被重复上传。
+        self._send_state_uncertain = False
+        self._conversation_has_messages = False
 
     # ------------------------------------------------------------------
     # CDP 连接与页面选择
@@ -1070,12 +1126,93 @@ class ChatGPTWebClient:
     def _is_local_conversation_url(cls, url: str) -> bool:
         return "local-chatgpt" in cls._conversation_path(url).lower()
 
+    @staticmethod
+    def _has_new_user_message(baseline: Dict, state: Dict) -> bool:
+        baseline_messages = baseline.get("messages") or []
+        current_messages = state.get("messages") or []
+        baseline_ids = _message_role_ids(baseline_messages, "user")
+        current_ids = _message_role_ids(current_messages, "user")
+        if current_ids - baseline_ids:
+            return True
+        if baseline_ids or current_ids:
+            # 有稳定消息 ID 时不能再用 DOM 数量兜底：会话虚拟化后数量会
+            # 停在一个较小的上限，旧消息轮换也会让“最后一条”变化。
+            return False
+        return int(state.get("userCount") or 0) > int(
+            baseline.get("userCount") or 0
+        )
+
+    @staticmethod
+    def _find_new_assistant_message(
+        baseline: Dict, state: Dict
+    ) -> Optional[Dict]:
+        baseline_messages = baseline.get("messages") or []
+        current_messages = state.get("messages") or []
+        baseline_ids = _message_role_ids(
+            baseline_messages, "assistant"
+        )
+        current_ids = _message_role_ids(current_messages, "assistant")
+        new_assistants = [
+            message for message in current_messages
+            if (
+                isinstance(message, dict)
+                and str(message.get("role") or "").lower() == "assistant"
+                and str(message.get("id") or "")
+                and str(message.get("id") or "") not in baseline_ids
+            )
+        ]
+        if new_assistants:
+            return new_assistants[-1]
+        if baseline_ids or current_ids:
+            return None
+        current_last = _last_message_for_role(
+            current_messages, "assistant"
+        )
+        if not current_last:
+            return None
+        if int(state.get("assistantCount") or 0) > int(
+            baseline.get("assistantCount") or 0
+        ):
+            return current_last
+        return None
+
     def _remember_current_conversation(self, state: Dict) -> None:
         if self._conversation_url:
             return
         url = str(state.get("url") or "")
         if _host_is_chatgpt(url) and self._conversation_path(url):
             self._conversation_url = url
+
+    def _wait_for_history_loaded(
+        self, conn: CDPWebSocket, state: Dict, timeout: float = 15.0
+    ) -> Dict:
+        """复用已有对话时，等页面把历史消息真正挂载出来。
+
+        对话首轮改名后程序会刷新页面；新页面先出现输入框，历史消息稍后才
+        渲染。若此时立刻取空消息列表当基线，旧消息随后出现会被误判成
+        “本轮新回复”，导致问题没发出去就返回旧答案。
+        """
+        if state.get("messages"):
+            return state
+        deadline = time.monotonic() + max(1.0, float(timeout))
+        last_state = state
+        while time.monotonic() < deadline:
+            time.sleep(self.poll_interval)
+            try:
+                last_state = self._state(conn)
+            except (ChatGPTWebLoginRequired, ChatGPTWebVerificationRequired):
+                raise
+            except Exception:  # pylint: disable=broad-except
+                continue
+            if not last_state:
+                continue
+            self._check_page_failures(last_state)
+            if last_state.get("messages"):
+                return last_state
+        raise ChatGPTWebError(
+            "ChatGPT 对话历史尚未加载完成，为避免把旧答案当成本轮回复，"
+            "本次不发送。请等待页面加载完成或重启程序。"
+        )
 
     def _wait_for_real_conversation_url(
         self, conn: CDPWebSocket, timeout: float = 12.0
@@ -1497,8 +1634,6 @@ class ChatGPTWebClient:
             )
 
         baseline = ready_state
-        baseline_user_count = int(baseline.get("userCount") or 0)
-        baseline_assistant_count = int(baseline.get("assistantCount") or 0)
 
         if baseline.get("sendPresent") and baseline.get("sendPoint"):
             self._click_point(conn, baseline["sendPoint"])
@@ -1525,17 +1660,18 @@ class ChatGPTWebClient:
                 continue
             self._check_page_failures(state)
 
-            user_count = int(state.get("userCount") or 0)
             if not accepted:
-                if user_count > baseline_user_count:
+                if self._has_new_user_message(baseline, state):
                     accepted = True
                 elif time.monotonic() >= accept_deadline:
-                    raise ChatGPTWebError(
+                    self._send_state_uncertain = True
+                    raise ChatGPTWebSubmissionUnconfirmed(
                         "未能确认 ChatGPT 已接收问题（提示词可能仍在输入框或发送失败）。"
-                        "程序不会自动重发，以免重复提问。"
+                        "为避免重复提问，本次运行不会自动重发。"
                     )
             if not accepted:
                 continue
+            self._conversation_has_messages = True
 
             state_url = str(state.get("url") or "")
             if self._is_real_conversation_url(state_url):
@@ -1545,15 +1681,10 @@ class ChatGPTWebClient:
                 if path not in ("", "/", "/new"):
                     self._conversation_url = state_url
 
-            assistant_count = int(state.get("assistantCount") or 0)
-            if assistant_count <= baseline_assistant_count:
-                continue
-            messages = state.get("messages") or []
-            assistant = next(
-                (message for message in reversed(messages)
-                 if message.get("role") == "assistant"),
-                None,
-            )
+            # ChatGPT 会话页会虚拟化旧消息：超过一定长度后 DOM 里的
+            # userCount/assistantCount 不再增长。用消息 ID 判断新回复，
+            # 否则新消息已经发出却会被误判为“未接收”，进而重复上传。
+            assistant = self._find_new_assistant_message(baseline, state)
             if not assistant:
                 continue
             reply_text = str(assistant.get("text") or "")
@@ -1577,13 +1708,16 @@ class ChatGPTWebClient:
                 return reply_text
 
         if accepted:
-            raise ChatGPTWebError(
+            self._send_state_uncertain = True
+            raise ChatGPTWebSubmissionUnconfirmed(
                 f"等待 ChatGPT 回复超时（{self.timeout:.0f}秒）。"
-                "问题可能已经发送，程序不会自动重发；本次将回退 DeepSeek。"
+                "问题已经发送，为避免重复提问，本次运行不会自动重发。"
+                "请先检查 ChatGPT 对话；需要继续时重启程序。"
             )
-        raise ChatGPTWebError(
+        self._send_state_uncertain = True
+        raise ChatGPTWebSubmissionUnconfirmed(
             "等待 ChatGPT 接收问题时超时。提示词可能已经出现在对话中，"
-            "程序不会自动重发；本次将回退 DeepSeek。"
+            "为避免重复提问，本次运行不会自动重发。请先检查 ChatGPT 对话。"
         )
 
     # ------------------------------------------------------------------
@@ -1599,12 +1733,24 @@ class ChatGPTWebClient:
             raise ChatGPTWebError(f"截图文件不存在：{image_path}")
         if timeout is not None:
             self.timeout = max(1.0, float(timeout))
+        if self._send_state_uncertain:
+            raise ChatGPTWebSubmissionUnconfirmed(
+                "上一次 ChatGPT 消息可能已经发送但未确认回复。"
+                "为避免重复提问，当前程序不再自动发送；"
+                "请检查 ChatGPT 对话后重启程序再继续。"
+            )
 
         conn = self._open_connection()
         try:
             self._ensure_chat_page(conn)
             state = self._wait_for_ready(conn)
             self._check_page_failures(state)
+            if (
+                self._conversation_has_messages
+                and self._session_chat_ready
+                and self._conversation_url
+            ):
+                state = self._wait_for_history_loaded(conn, state)
             if self.target_conversation_url and not self._session_chat_ready:
                 try:
                     state = self._prepare_target_conversation(conn, state)
@@ -1618,16 +1764,21 @@ class ChatGPTWebClient:
                     )
                     state = self._prepare_new_chat(conn, state)
                     self._conversation_url = None
+                    self._conversation_has_messages = False
                     self._pending_fallback_title = fallback_title
                 else:
                     self._conversation_url = (
                         self.target_conversation_url
+                    )
+                    self._conversation_has_messages = bool(
+                        (state or {}).get("messages")
                     )
                 self._session_chat_ready = True
             elif self.new_chat_per_session and not self._session_chat_ready:
                 state = self._prepare_new_chat(conn, state)
                 self._session_chat_ready = True
                 self._conversation_url = None
+                self._conversation_has_messages = False
                 self._pending_fallback_title = self._timestamp_title()
                 logger.info(
                     "本次运行已新建 ChatGPT 对话；后续问题将复用该对话，"
@@ -1655,6 +1806,7 @@ __all__ = [
     "ChatGPTWebClient",
     "ChatGPTWebError",
     "ChatGPTConversationUnavailable",
+    "ChatGPTWebSubmissionUnconfirmed",
     "ChatGPTWebLoginRequired",
     "ChatGPTWebVerificationRequired",
 ]

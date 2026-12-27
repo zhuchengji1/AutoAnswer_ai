@@ -1,4 +1,4 @@
-﻿"""ChatGPT 网页主选 / DeepSeek 备选模式的离线测试（不联网、不启动浏览器）。"""
+"""ChatGPT 网页主选 / DeepSeek 备选模式的离线测试（不联网、不启动浏览器）。"""
 
 import os
 import re
@@ -10,6 +10,7 @@ from chatgpt_web import (
     CHATGPT_NEW_CHAT_URL,
     ChatGPTConversationUnavailable,
     ChatGPTWebClient,
+    ChatGPTWebSubmissionUnconfirmed,
 )
 from llm_providers import (
     Completion,
@@ -64,6 +65,38 @@ def test_router_falls_back_and_cools_down() -> bool:
     )
     recovered = third.source == "primary" and primary.calls == 2
     return cooled and recovered
+
+
+def test_router_does_not_fallback_unconfirmed() -> bool:
+    class Primary:
+        source = "ChatGPT网页"
+
+        def complete(self, **kwargs):
+            raise ChatGPTWebSubmissionUnconfirmed("message may already be sent")
+
+    class Fallback:
+        source = "DeepSeek"
+
+        def __init__(self):
+            self.calls = 0
+
+        def complete(self, **kwargs):
+            self.calls += 1
+            return Completion(text="fallback", source=self.source)
+
+    fallback = Fallback()
+    router = ProviderRouter([Primary(), fallback], failure_cooldown=30.0)
+    try:
+        router.complete(
+            system_prompt="s",
+            user_prompt="u",
+            temperature=0.0,
+            max_tokens=10,
+            timeout=1.0,
+        )
+    except ChatGPTWebSubmissionUnconfirmed:
+        return fallback.calls == 0
+    return False
 
 
 def test_router_all_failed() -> bool:
@@ -702,6 +735,146 @@ def test_wait_for_real_conversation_url() -> bool:
     )
 
 
+def test_message_ids_handle_virtualized_counts() -> bool:
+    def message(role, mid, text):
+        return {"role": role, "id": mid, "text": text}
+
+    baseline = {
+        "userCount": 1,
+        "assistantCount": 2,
+        "messages": [
+            message("assistant", "old-a1", "old answer 1"),
+            message("user", "old-u1", "old question"),
+            message("assistant", "old-a2", "old answer 2"),
+        ],
+    }
+    new_user_plateau = {
+        "userCount": 1,
+        "assistantCount": 2,
+        "messages": [
+            message("assistant", "old-a1", "old answer 1"),
+            message("user", "old-u1", "old question"),
+            message("user", "new-u2", "new question"),
+        ],
+    }
+    new_assistant_plateau = {
+        "userCount": 1,
+        "assistantCount": 2,
+        "messages": [
+            message("user", "old-u1", "old question"),
+            message("assistant", "old-a2", "old answer 2"),
+            message("assistant", "new-a3", "new answer"),
+        ],
+    }
+    same_rotated = {
+        "userCount": 1,
+        "assistantCount": 2,
+        "messages": [
+            message("user", "old-u1", "old question"),
+            message("assistant", "old-a2", "old answer 2"),
+        ],
+    }
+    client = ChatGPTWebClient(
+        cdp_url="http://127.0.0.1:1",
+        new_chat_per_session=True,
+    )
+    return (
+        client._has_new_user_message(baseline, new_user_plateau) is True
+        and client._has_new_user_message(baseline, same_rotated) is False
+        and client._find_new_assistant_message(
+            baseline, new_user_plateau
+        ) is None
+        and (
+            client._find_new_assistant_message(
+                baseline, new_assistant_plateau
+            ) or {}
+        ).get("id") == "new-a3"
+    )
+
+
+def test_history_wait_uses_message_ids_after_refresh() -> bool:
+    class FakeConn:
+        pass
+
+    client = ChatGPTWebClient(
+        cdp_url="http://127.0.0.1:1",
+        new_chat_per_session=True,
+    )
+    states = [
+        {"messages": [], "composerFound": True},
+        {
+            "messages": [
+                {
+                    "role": "user",
+                    "id": "turn-1:0:user",
+                    "text": "old question",
+                },
+                {
+                    "role": "assistant",
+                    "id": "turn-1:1:assistant",
+                    "text": "old answer",
+                },
+            ],
+            "composerFound": True,
+        },
+    ]
+    index = {"i": 0}
+
+    def fake_state(conn, **kwargs):
+        i = min(index["i"], len(states) - 1)
+        index["i"] += 1
+        return states[i]
+
+    client._state = fake_state
+    with patch("chatgpt_web.time.sleep", return_value=None):
+        state = client._wait_for_history_loaded(
+            FakeConn(), states[0], timeout=5.0
+        )
+    return (
+        len(state.get("messages") or []) == 2
+        and state.get("messages")[1].get("id") == "turn-1:1:assistant"
+    )
+
+
+def test_unconfirmed_submission_is_not_retried() -> bool:
+    class Client:
+        def __init__(self):
+            self.calls = 0
+
+        def ask(self, prompt, **kwargs):
+            self.calls += 1
+            raise ChatGPTWebSubmissionUnconfirmed(
+                "message may already have been sent"
+            )
+
+    client = Client()
+    solver = DeepSeekSolver(
+        provider_mode="chatgpt_web_only",
+        chatgpt_web_client=client,
+    )
+    result = solver._call_api_with_retry(  # pylint: disable=protected-access
+        "question", {}, "single_choice", "question",
+    )
+    return (
+        client.calls == 1
+        and result.get("source") == "error"
+        and result.get("fatal") is True
+    )
+
+
+def test_unconfirmed_client_blocks_further_sends() -> bool:
+    client = ChatGPTWebClient(
+        cdp_url="http://127.0.0.1:1",
+        new_chat_per_session=True,
+    )
+    client._send_state_uncertain = True
+    try:
+        client.ask("question")
+    except ChatGPTWebSubmissionUnconfirmed:
+        return True
+    return False
+
+
 def test_target_conversation_loader_checks_url() -> bool:
     class FakeConn:
         pass
@@ -781,6 +954,8 @@ def test_rename_conversation_uses_internal_patch() -> bool:
 def main() -> int:
     checks = [
         ("router fallback/cooldown", test_router_falls_back_and_cools_down),
+        ("router does not fallback unconfirmed",
+         test_router_does_not_fallback_unconfirmed),
         ("router all failed", test_router_all_failed),
         ("solver ChatGPT source", test_solver_uses_chatgpt_source),
         ("solver image-only prompt", test_solver_image_only_prompt),
@@ -800,6 +975,14 @@ def main() -> int:
          test_local_url_is_replaced_by_real_url),
         ("wait for real conversation URL",
          test_wait_for_real_conversation_url),
+        ("message IDs handle virtualized counts",
+         test_message_ids_handle_virtualized_counts),
+        ("history wait after page refresh",
+         test_history_wait_uses_message_ids_after_refresh),
+        ("unconfirmed submission is not retried",
+         test_unconfirmed_submission_is_not_retried),
+        ("unconfirmed submission blocks further sends",
+         test_unconfirmed_client_blocks_further_sends),
         ("target conversation loader", test_target_conversation_loader_checks_url),
         ("rename fallback conversation",
          test_rename_conversation_uses_internal_patch),

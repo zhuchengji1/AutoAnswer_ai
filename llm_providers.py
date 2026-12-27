@@ -193,6 +193,14 @@ class ProviderRouter:
                 )
             except Exception as exc:  # pylint: disable=broad-except
                 failures.append(f"{provider.source}: {exc}")
+                if getattr(exc, "no_retry", False):
+                    # 消息可能已发送但无法确认；不能自动重试，也不能换备选
+                    # 再发一遍，否则会在两个网站各重复提问一次。
+                    logger.error(
+                        "%s 发送状态未确认，停止自动重试/回退：%s",
+                        provider.source, exc,
+                    )
+                    raise
                 if index < last_index:
                     self._unavailable_until[index] = (
                         self._clock() + self.failure_cooldown
