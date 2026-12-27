@@ -1,23 +1,32 @@
 """
-AI解题模块 - 使用DeepSeek API进行答案推理
-改进：添加重试机制、更完善的错误处理、更健壮的解析
+AI解题模块 - 使用 ChatGPT网页 / DeepSeek网页进行答案推理
+改进：支持主备切换、重试机制、更完善的错误处理、更健壮的解析
 """
 
+import os
 import re
 import time
 import logging
 from typing import Dict, Optional
 
-import openai
-
 from option_labels import cn_to_number, format_options_for_prompt
 from config import CASE_FINAL_REVIEW
+from llm_providers import (
+    AI_ANSWER_SOURCES,
+    MODE_CHATGPT_WEB_FIRST,
+    MODE_CHATGPT_WEB_ONLY,
+    MODE_DEEPSEEK,
+    SOURCE_DEEPSEEK,
+    build_provider_router,
+    normalize_provider_mode,
+    provider_mode_label,
+)
 
 logger = logging.getLogger(__name__)
 
 
 class DeepSeekSolver:
-    """DeepSeek API解题器"""
+    """答案推理器：本地知识库 + ChatGPT网页 / DeepSeek网页主备调度。"""
 
     MAX_RETRIES = 3
     RETRY_DELAY = 1
@@ -29,16 +38,14 @@ class DeepSeekSolver:
     CASE_MAX_TOKENS = 2000
     CASE_REVIEW_MAX_TOKENS = 2500
 
-    def __init__(self, api_key: str, base_url: str, model: str, enable_search: bool = False):
-        self.api_key = api_key
-        self.base_url = base_url
-        self.model = model
-        self.enable_search = enable_search
-
-        self.client = openai.OpenAI(
-            api_key=api_key,
-            base_url=base_url
-        )
+    def __init__(
+        self,
+        provider_mode: str = MODE_CHATGPT_WEB_ONLY,
+        chatgpt_web_client=None,
+        deepseek_web_client=None,
+        provider_failure_cooldown: float = 60.0,
+    ):
+        self.provider_mode = normalize_provider_mode(provider_mode)
 
         # 预先导入本地知识库（避免每次调用时动态导入）
         try:
@@ -48,16 +55,110 @@ class DeepSeekSolver:
             logger.warning("无法导入本地知识库，将跳过本地查询")
             self.local_knowledge = {}
 
-        logger.info(f"DeepSeek解题器初始化完成，使用模型: {model}，联网搜索: {enable_search}")
+        if (
+            self.provider_mode in (MODE_CHATGPT_WEB_ONLY, MODE_CHATGPT_WEB_FIRST)
+            and chatgpt_web_client is None
+        ):
+            from config import (
+                CHATGPT_WEB_CDP_TIMEOUT,
+                CHATGPT_WEB_CDP_URL,
+                CHATGPT_WEB_CHAT_URL,
+                CHATGPT_WEB_CONVERSATION_URL,
+                CHATGPT_WEB_NEW_CHAT,
+                CHATGPT_WEB_TIMEOUT,
+            )
+            from chatgpt_web import ChatGPTWebClient
+
+            chatgpt_web_client = ChatGPTWebClient(
+                cdp_url=CHATGPT_WEB_CDP_URL,
+                chat_url=CHATGPT_WEB_CHAT_URL,
+                timeout=CHATGPT_WEB_TIMEOUT,
+                new_chat_per_session=CHATGPT_WEB_NEW_CHAT,
+                target_conversation_url=CHATGPT_WEB_CONVERSATION_URL,
+                cdp_timeout=CHATGPT_WEB_CDP_TIMEOUT,
+            )
+
+        if (
+            deepseek_web_client is None
+            and self.provider_mode in (MODE_CHATGPT_WEB_FIRST, MODE_DEEPSEEK)
+        ):
+            from config import (
+                CHATGPT_WEB_CDP_TIMEOUT,
+                CHATGPT_WEB_CDP_URL,
+                DEEPSEEK_WEB_CHAT_URL,
+                DEEPSEEK_WEB_NEW_CHAT,
+                DEEPSEEK_WEB_TIMEOUT,
+            )
+            from deepseek_web import DeepSeekWebClient
+
+            deepseek_web_client = DeepSeekWebClient(
+                cdp_url=CHATGPT_WEB_CDP_URL,
+                chat_url=DEEPSEEK_WEB_CHAT_URL,
+                timeout=DEEPSEEK_WEB_TIMEOUT,
+                new_chat_per_session=DEEPSEEK_WEB_NEW_CHAT,
+                cdp_timeout=CHATGPT_WEB_CDP_TIMEOUT,
+            )
+
+        self.router = build_provider_router(
+            self.provider_mode,
+            deepseek_web_client=deepseek_web_client,
+            chatgpt_web_client=chatgpt_web_client,
+            failure_cooldown=provider_failure_cooldown,
+        )
+
+        logger.info(
+            "AI解题器初始化完成，模式: %s",
+            provider_mode_label(self.provider_mode),
+        )
 
     @classmethod
     def from_config(cls, config: Dict):
         """从配置字典创建实例"""
+        mode = normalize_provider_mode(
+            config.get("AI_PROVIDER_MODE", MODE_CHATGPT_WEB_ONLY)
+        )
+        chatgpt_web_client = None
+        if mode in (MODE_CHATGPT_WEB_ONLY, MODE_CHATGPT_WEB_FIRST):
+            from chatgpt_web import ChatGPTWebClient
+
+            chatgpt_web_client = ChatGPTWebClient(
+                cdp_url=config.get(
+                    "CHATGPT_WEB_CDP_URL", "http://127.0.0.1:9222"
+                ),
+                chat_url=config.get(
+                    "CHATGPT_WEB_CHAT_URL", "https://chatgpt.com/"
+                ),
+                timeout=config.get("CHATGPT_WEB_TIMEOUT", 120.0),
+                new_chat_per_session=config.get(
+                    "CHATGPT_WEB_NEW_CHAT", True
+                ),
+                target_conversation_url=config.get(
+                    "CHATGPT_WEB_CONVERSATION_URL", ""
+                ),
+                cdp_timeout=config.get("CHATGPT_WEB_CDP_TIMEOUT", 3.0),
+            )
+        deepseek_web_client = None
+        if mode in (MODE_CHATGPT_WEB_FIRST, MODE_DEEPSEEK):
+            from deepseek_web import DeepSeekWebClient
+
+            deepseek_web_client = DeepSeekWebClient(
+                cdp_url=config.get(
+                    "CHATGPT_WEB_CDP_URL", "http://127.0.0.1:9222"
+                ),
+                chat_url=config.get(
+                    "DEEPSEEK_WEB_CHAT_URL", "https://chat.deepseek.com/"
+                ),
+                timeout=config.get("DEEPSEEK_WEB_TIMEOUT", 120.0),
+                new_chat_per_session=config.get("DEEPSEEK_WEB_NEW_CHAT", True),
+                cdp_timeout=config.get("CHATGPT_WEB_CDP_TIMEOUT", 3.0),
+            )
         return cls(
-            api_key=config.get('DEEPSEEK_API_KEY', ''),
-            base_url=config.get('DEEPSEEK_BASE_URL', 'https://api.deepseek.com/v1'),
-            model=config.get('DEEPSEEK_MODEL', 'deepseek-chat'),
-            enable_search=config.get('DEEPSEEK_ENABLE_SEARCH', False)
+            provider_mode=mode,
+            chatgpt_web_client=chatgpt_web_client,
+            deepseek_web_client=deepseek_web_client,
+            provider_failure_cooldown=config.get(
+                "CHATGPT_WEB_RETRY_COOLDOWN", 60.0
+            ),
         )
 
     def solve(self, question_data: Dict, temperature: Optional[float] = None) -> Dict:
@@ -108,7 +209,36 @@ class DeepSeekSolver:
                 "question_type": question_type,
             }
 
-        # 第2步：调用DeepSeek API（带重试）
+        # 第2步：调用 AI（DeepSeek 用完整 OCR 文本；ChatGPT 普通题优先只上传截图）
+        image_path = None
+        image_prompt = None
+        if question_type != "case_collab":
+            candidate = (
+                question_data.get("screenshot_path")
+                or question_data.get("image_path")
+            )
+            if candidate:
+                if os.path.isfile(candidate):
+                    image_path = candidate
+                    try:
+                        batch_index = max(
+                            1, int(question_data.get("screenshot_index") or 1)
+                        )
+                        batch_total = max(
+                            1, int(question_data.get("screenshot_total") or 1)
+                        )
+                    except (TypeError, ValueError):
+                        batch_index = batch_total = 1
+                    batch_index = min(batch_index, batch_total)
+                    image_prompt = self._build_image_prompt(
+                        question_type, options_auto_labeled,
+                        batch_index, batch_total,
+                    )
+                else:
+                    logger.warning(
+                        "截图文件不存在，ChatGPT 将退回 OCR 文本：%s",
+                        candidate,
+                    )
         question_for_api = question
         dependency_note = self._build_dependency_note(question, options)
         if dependency_note:
@@ -116,14 +246,15 @@ class DeepSeekSolver:
             logger.info("检测到选项违反依赖约束，已附加预检提示")
         api_result = self._call_api_with_retry(
             question_for_api, options, question_type, raw_text,
-            options_auto_labeled, case_meta, temperature
+            options_auto_labeled, case_meta, temperature,
+            image_path=image_path, image_prompt=image_prompt,
         )
         t2 = time.time()
-        logger.info(f"⏱ AI本地库:{t1-t0:.3f}s API+重试:{t2-t1:.2f}s")
+        logger.info(f"⏱ AI本地库:{t1-t0:.3f}s 网页AI+重试:{t2-t1:.2f}s")
         if (
             question_type == "case_collab"
             and self._case_is_final(case_meta)
-            and api_result.get("source") == "DeepSeek"
+            and api_result.get("source") in AI_ANSWER_SOURCES
         ):
             api_result = self._review_case_memo(api_result, case_meta)
         if question_type == "case_collab":
@@ -133,6 +264,27 @@ class DeepSeekSolver:
             )
         api_result.setdefault("question_type", question_type)
         return api_result
+
+    def _build_image_prompt(
+        self, question_type: str, options_auto_labeled: bool,
+        batch_index: int = 1, batch_total: int = 1,
+    ) -> str:
+        """ChatGPT 图片模式的用户提示：只给格式要求，不包含 OCR 题目文字。"""
+        if batch_total > 1:
+            locator = (
+                f"截图里按从上到下的顺序有多道题，请只回答第 {batch_index} 道题，"
+                "不要回答其他题目。"
+            )
+        else:
+            locator = "请回答我上传的截图中的题目。"
+        instruction = (
+            locator
+            + " 请只看本条消息中新上传的截图，不要回答或重复对话历史里的旧题目和旧答案。"
+            + " 请直接查看截图中的题目和选项，不要复述题目，不要描述截图。"
+        )
+        return self._build_prompt(
+            instruction, "", question_type, "", options_auto_labeled, None
+        )
 
     def _check_local(self, question_text: str) -> Optional[Dict]:
         """在本地知识库中查找匹配"""
@@ -154,9 +306,11 @@ class DeepSeekSolver:
         self, question: str, options: Dict, question_type: str, raw_text: str,
         options_auto_labeled: bool = False,
         case_meta: Optional[Dict] = None,
-        temperature: Optional[float] = None
+        temperature: Optional[float] = None,
+        image_path: Optional[str] = None,
+        image_prompt: Optional[str] = None,
     ) -> Dict:
-        """调用API，带重试机制"""
+        """调用当前网页 AI 提供方，带重试机制"""
         last_error = None
 
         for attempt in range(self.MAX_RETRIES):
@@ -164,26 +318,27 @@ class DeepSeekSolver:
                 t0 = time.time()
                 result = self._call_api(
                     question, options, question_type, raw_text,
-                    options_auto_labeled, case_meta, temperature
+                    options_auto_labeled, case_meta, temperature,
+                    image_path=image_path, image_prompt=image_prompt,
                 )
                 t1 = time.time()
-                logger.info(f"⏱ API单次调用: {t1-t0:.2f}s (尝试{attempt+1}/{self.MAX_RETRIES})")
+                logger.info(f"⏱ AI单次调用: {t1-t0:.2f}s (尝试{attempt+1}/{self.MAX_RETRIES})")
                 if result.get('source') != 'api_error':
                     return result
                 last_error = result.get('detail', '未知错误')
             except Exception as e:  # pylint: disable=broad-except
                 last_error = str(e)
-                logger.warning(f"API调用失败 (尝试 {attempt + 1}/{self.MAX_RETRIES}): {e}")
+                logger.warning(f"AI调用失败 (尝试 {attempt + 1}/{self.MAX_RETRIES}): {e}")
 
             if attempt < self.MAX_RETRIES - 1:
                 wait_time = self.RETRY_DELAY * (attempt + 1)
                 logger.debug(f"等待 {wait_time} 秒后重试...")
                 time.sleep(wait_time)
 
-        logger.error(f"API调用全部失败: {last_error}")
+        logger.error(f"网页 AI 调用全部失败: {last_error}")
         return {
             "answer": "?",
-            "detail": f"API失败: {last_error[:30]}",
+            "detail": f"网页AI失败: {last_error[:30]}",
             "source": "error"
         }
 
@@ -191,9 +346,11 @@ class DeepSeekSolver:
         self, question: str, options: Dict, question_type: str, raw_text: str,
         options_auto_labeled: bool = False,
         case_meta: Optional[Dict] = None,
-        temperature: Optional[float] = None
+        temperature: Optional[float] = None,
+        image_path: Optional[str] = None,
+        image_prompt: Optional[str] = None,
     ) -> Dict:
-        """调用DeepSeek API获取答案"""
+        """调用当前主选/备选 AI 提供方获取答案"""
         options_text = self._format_options(options, options_auto_labeled)
         prompt = self._build_prompt(
             question, options_text, question_type, raw_text,
@@ -201,7 +358,11 @@ class DeepSeekSolver:
         )
 
         try:
-            logger.debug(f"调用API，问题长度: {len(question)}，题型: {question_type}，联网: {self.enable_search}")
+            logger.debug(
+                "调用AI，问题长度: %d，题型: %s，模式: %s，图片: %s",
+                len(question), question_type, self.provider_mode,
+                bool(image_path),
+            )
 
             if question_type == "case_collab":
                 system_content = (
@@ -229,59 +390,28 @@ class DeepSeekSolver:
                     )
                 max_tokens = self.OBJECTIVE_MAX_TOKENS
 
-            kwargs = {
-                "model": self.model,
-                "messages": [
-                    {"role": "system", "content": system_content},
-                    {"role": "user", "content": prompt}
-                ],
-                "temperature": 0.0 if temperature is None else temperature,
-                "max_tokens": max_tokens,
-                "timeout": self.TIMEOUT
-            }
-
-            if self.enable_search:
-                kwargs["extra_body"] = {"enable_search": True}
-
-            response = self.client.chat.completions.create(**kwargs)
-            content = response.choices[0].message.content.strip()
-            logger.debug(f"API响应: {content[:100]}")
+            completion = self.router.complete(
+                system_prompt=system_content,
+                user_prompt=prompt,
+                temperature=0.0 if temperature is None else temperature,
+                max_tokens=max_tokens,
+                timeout=self.TIMEOUT,
+                image_path=image_path,
+                image_prompt=image_prompt,
+            )
+            content = completion.text.strip()
+            logger.debug("AI响应（%s）: %s", completion.source, content[:100])
 
             result = self._parse_response(
-                content, question_type, options, options_auto_labeled, case_meta
+                content, question_type, options, options_auto_labeled,
+                case_meta, source=completion.source
             )
-
-            # 如果启用了联网搜索，检查是否有搜索引用
-            if self.enable_search:
-                search_info = self._extract_search_citations(response)
-                if search_info:
-                    result["detail"] = result.get("detail", "") + search_info
 
             return result
 
-        except openai.APIError as e:
-            logger.error(f"OpenAI API错误: {e}")
-            raise
         except Exception as e:
-            logger.error(f"API调用异常: {e}")
+            logger.error(f"AI调用异常: {e}")
             raise
-
-    def _extract_search_citations(self, response) -> str:
-        """从响应中提取联网搜索引用"""
-        try:
-            citations = getattr(response.choices[0].message, 'search_results', None)
-            if citations and len(citations) > 0:
-                sources = []
-                for c in citations[:3]:
-                    title = getattr(c, 'title', '') or getattr(c, 'name', '') or ''
-                    url = getattr(c, 'url', '') or ''
-                    if title and url:
-                        sources.append(f"{title[:30]}: {url[:50]}")
-                if sources:
-                    return " | 参考: " + "; ".join(sources)
-        except Exception:  # pylint: disable=broad-except
-            pass
-        return ""
 
     def _format_options(
         self, options: Dict, auto_labeled: bool = False
@@ -362,23 +492,17 @@ class DeepSeekSolver:
         last_error = None
         for attempt in range(2):
             try:
-                response = self.client.chat.completions.create(
-                    model=self.model,
-                    messages=[
-                        {
-                            "role": "system",
-                            "content": (
-                                "你是严格的产品评审会评委。直接返回最终备忘录正文，"
-                                "不要输出检查过程或额外说明。"
-                            ),
-                        },
-                        {"role": "user", "content": prompt},
-                    ],
+                completion = self.router.complete(
+                    system_prompt=(
+                        "你是严格的产品评审会评委。直接返回最终备忘录正文，"
+                        "不要输出检查过程或额外说明。"
+                    ),
+                    user_prompt=prompt,
                     temperature=0.0,
                     max_tokens=self.CASE_REVIEW_MAX_TOKENS,
                     timeout=self.TIMEOUT,
                 )
-                content = response.choices[0].message.content.strip()
+                content = completion.text.strip()
                 if content:
                     return content
             except Exception as e:  # pylint: disable=broad-except
@@ -648,7 +772,8 @@ OCR原文：
     def _parse_response(
         self, text: str, question_type: str, options: Dict,
         options_auto_labeled: bool = False,
-        case_meta: Optional[Dict] = None
+        case_meta: Optional[Dict] = None,
+        source: str = SOURCE_DEEPSEEK,
     ) -> Dict:
         if not text:
             return {
@@ -659,7 +784,7 @@ OCR原文：
             }
 
         if question_type == "case_collab":
-            return self._parse_case_response(text, case_meta)
+            return self._parse_case_response(text, case_meta, source=source)
 
         if question_type == "open_ended":
             content = text.strip()
@@ -681,7 +806,7 @@ OCR原文：
             return {
                 "answer": answer_text[:2000],
                 "detail": detail_text[:1000],
-                "source": "DeepSeek",
+                "source": source,
                 "question_type": question_type,
             }
 
@@ -715,7 +840,7 @@ OCR原文：
         return {
             "answer": answer,
             "detail": detail,
-            "source": "DeepSeek",
+            "source": source,
             "question_type": question_type,
         }
 
@@ -779,7 +904,8 @@ OCR原文：
         return sections
 
     def _parse_case_response(
-        self, text: str, case_meta: Optional[Dict] = None
+        self, text: str, case_meta: Optional[Dict] = None,
+        source: str = SOURCE_DEEPSEEK,
     ) -> Dict:
         """按轮次解析案例输出：收集轮给分析+缺口+提问，最后一轮给最终判断。"""
         content = (text or "").strip()
@@ -798,7 +924,7 @@ OCR原文：
             return {
                 "answer": final_text[:6000],
                 "detail": "",
-                "source": "DeepSeek",
+                "source": source,
                 "question_type": "case_collab",
                 "case_stage": "final",
                 "case_round_role": self._case_round_role(case_meta),
@@ -837,7 +963,7 @@ OCR原文：
         return {
             "answer": template[:2000] or "（模型未返回本轮提问模板）",
             "detail": detail[:6000],
-            "source": "DeepSeek",
+            "source": source,
             "question_type": "case_collab",
             "case_stage": "collecting",
             "case_round_role": self._case_round_role(case_meta),
@@ -913,36 +1039,3 @@ OCR原文：
                 return candidate[:300]
 
         return "?"
-
-
-if __name__ == "__main__":
-    print("=" * 50)
-    print("DeepSeek解题器测试")
-    print("=" * 50)
-
-    test_question = {
-        "question": "2025年联合国气候变化大会(COP30)在哪举办？",
-        "options": {
-            "A": "日内瓦",
-            "B": "纽约",
-            "C": "里约热内卢",
-            "D": "贝伦"
-        },
-        "is_valid": True
-    }
-
-    try:
-        from config import DEEPSEEK_API_KEY, DEEPSEEK_BASE_URL, DEEPSEEK_MODEL
-        solver = DeepSeekSolver(
-            api_key=DEEPSEEK_API_KEY,
-            base_url=DEEPSEEK_BASE_URL,
-            model=DEEPSEEK_MODEL
-        )
-        print("\n测试解题...")
-        result = solver.solve(test_question)
-        print("\n结果:")
-        print(f"  答案: {result['answer']}")
-        print(f"  解析: {result['detail']}")
-        print(f"  来源: {result['source']}")
-    except Exception as e:  # pylint: disable=broad-except
-        print(f"\n❌ 测试失败: {e}")

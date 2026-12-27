@@ -29,6 +29,26 @@ set "BASEPY=%VENV%\Scripts\python.exe"
 if not exist "%BASEPY%" goto notfound
 
 :run
+rem DeepSeek backup is opt-in. The launcher asks once per start (default N).
+rem A permanent chatgpt_web_first/deepseek setting in .env skips this prompt.
+if defined AI_PROVIDER_MODE goto launch
+set "CONFIGURED_MODE="
+if exist ".env" (
+    for /f "usebackq tokens=1,* delims==" %%a in (".env") do (
+        if /i "%%a"=="AI_PROVIDER_MODE" set "CONFIGURED_MODE=%%b"
+    )
+)
+if /i "%CONFIGURED_MODE%"=="deepseek" goto launch
+if /i "%CONFIGURED_MODE%"=="chatgpt_web_first" goto launch
+if /i "%CONFIGURED_MODE%"=="gpt_web_first" goto launch
+
+echo.
+echo [AutoAnswer] DeepSeek web backup is optional and OFF by default.
+choice /C YN /N /T 10 /D N /M "Enable DeepSeek web backup for this run? [Y=yes / N=ChatGPT only; default N after 10s] "
+if errorlevel 2 (set "AI_PROVIDER_MODE=chatgpt_web_only") else (set "AI_PROVIDER_MODE=chatgpt_web_first")
+echo.
+
+:launch
 set "PYTHONPATH=%VENV%\Lib\site-packages"
 "%BASEPY%" -u main.py
 echo.

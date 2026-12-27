@@ -3,4 +3,3 @@ mss>=9
 Pillow>=10
 keyboard>=0.13
 rapidocr_onnxruntime>=1.2
-openai>=1.0

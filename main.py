@@ -11,6 +11,7 @@ import time
 import logging
 import difflib
 import faulthandler
+import tempfile
 from collections import Counter
 from typing import Optional, Dict, List, Tuple
 
@@ -163,12 +164,24 @@ from config import (
     SCAN_INTERVAL, SINGLE_QUESTION_MODE, DEDUPE_SIMILARITY,
     AUTO_START_SCANNING, SCAN_ONLY_WHEN_TARGET_FOREGROUND, CASE_PANEL_RATIOS,
     SAME_QUESTION_MAX_SAMPLES, SAME_QUESTION_SAMPLE_TEMPERATURES,
-    DEEPSEEK_API_KEY, DEEPSEEK_BASE_URL, DEEPSEEK_MODEL,
-    DEEPSEEK_ENABLE_SEARCH
+    AI_PROVIDER_MODE,
+    CHATGPT_WEB_CDP_URL, CHATGPT_WEB_CHAT_URL, CHATGPT_WEB_TIMEOUT,
+    CHATGPT_WEB_RETRY_COOLDOWN, CHATGPT_WEB_CDP_TIMEOUT,
+    CHATGPT_WEB_NEW_CHAT, CHATGPT_WEB_AUTO_LAUNCH_EDGE,
+    CHATGPT_WEB_CONVERSATION_URL,
+    DEEPSEEK_WEB_CHAT_URL, DEEPSEEK_WEB_TIMEOUT,
+    DEEPSEEK_WEB_NEW_CHAT
 )
 from overlay import AnswerOverlay
 from ocr_engine import OCREngine
-from ai_solver import DeepSeekSolver
+from ai_solver import DeepSeekSolver, AI_ANSWER_SOURCES
+from chatgpt_browser import ensure_chatgpt_browser
+from chatgpt_web import ChatGPTWebClient
+from deepseek_web import DeepSeekWebClient
+from llm_providers import (
+    MODE_DEEPSEEK, MODE_CHATGPT_WEB_ONLY, MODE_CHATGPT_WEB_FIRST,
+    normalize_provider_mode, provider_mode_label,
+)
 from window_target import (
     get_foreground_window, get_window_region, get_window_title,
     is_bindable_window, is_own_process_window, load_target_file,
@@ -332,14 +345,16 @@ class CaptureThread(QThread):
                 return
 
             sampling_banner = (
-                "关闭" if int(SAME_QUESTION_MAX_SAMPLES) <= 1
+                "每题 1 次，只上传一次截图"
+                if int(SAME_QUESTION_MAX_SAMPLES) <= 1
                 else f"最多 {SAME_QUESTION_MAX_SAMPLES} 次，"
                      f"第 {SAME_QUESTION_MAX_SAMPLES} 次汇总"
             )
             logger.info(f"""
 {'='*50}
-🚀 DeepSeek自动答题助手已启动
+🚀 AutoAnswer 自动答题助手已启动
 {'='*50}
+AI模式: {provider_mode_label(self.ai.provider_mode)}
 识别范围: {self._scope_description()}
 自动连续扫描: {'启动后自动开始' if AUTO_START_SCANNING else '关闭（先绑定题目窗口，再按 Ctrl+F2 开始）'}
 同题采样: {sampling_banner}
@@ -399,14 +414,69 @@ class CaptureThread(QThread):
     def _init_ai_solver(self) -> Optional[DeepSeekSolver]:
         """初始化AI解题器"""
         try:
-            logger.info("正在初始化AI解题器...")
+            mode = normalize_provider_mode(AI_PROVIDER_MODE)
+            logger.info("正在初始化AI解题器（模式：%s）...", mode)
+            chatgpt_client = None
+            if mode in (MODE_CHATGPT_WEB_ONLY, MODE_CHATGPT_WEB_FIRST):
+                chatgpt_client = ChatGPTWebClient(
+                    cdp_url=CHATGPT_WEB_CDP_URL,
+                    chat_url=CHATGPT_WEB_CHAT_URL,
+                    timeout=CHATGPT_WEB_TIMEOUT,
+                    new_chat_per_session=CHATGPT_WEB_NEW_CHAT,
+                    target_conversation_url=CHATGPT_WEB_CONVERSATION_URL,
+                    cdp_timeout=CHATGPT_WEB_CDP_TIMEOUT,
+                )
+            deepseek_client = None
+            if mode in (MODE_CHATGPT_WEB_FIRST, MODE_DEEPSEEK):
+                deepseek_client = DeepSeekWebClient(
+                    cdp_url=CHATGPT_WEB_CDP_URL,
+                    chat_url=DEEPSEEK_WEB_CHAT_URL,
+                    timeout=DEEPSEEK_WEB_TIMEOUT,
+                    new_chat_per_session=DEEPSEEK_WEB_NEW_CHAT,
+                    cdp_timeout=CHATGPT_WEB_CDP_TIMEOUT,
+                )
+
+            if CHATGPT_WEB_AUTO_LAUNCH_EDGE:
+                start_url = (
+                    DEEPSEEK_WEB_CHAT_URL
+                    if mode == MODE_DEEPSEEK
+                    else CHATGPT_WEB_CHAT_URL
+                )
+                try:
+                    ensure_chatgpt_browser(
+                        cdp_url=CHATGPT_WEB_CDP_URL,
+                        chat_url=start_url,
+                    )
+                except Exception as exc:  # pylint: disable=broad-except
+                    logger.warning(
+                        "自动检查/启动网页调试 Edge 失败: %s", exc
+                    )
+                else:
+                    # DeepSeek 只在用户明确选择备选（chatgpt_web_first）
+                    # 或只用 DeepSeek（deepseek）时启动；默认的
+                    # chatgpt_web_only 不会打开 DeepSeek 窗口。
+                    if deepseek_client is not None and deepseek_client.ensure_tab():
+                        if mode == MODE_CHATGPT_WEB_FIRST:
+                            logger.info(
+                                "已启用 DeepSeek 网页备选，请在调试 Edge 的"
+                                "独立 DeepSeek 窗口登录一次"
+                            )
+                        elif mode == MODE_DEEPSEEK:
+                            logger.info(
+                                "DeepSeek 网页模式已启用，请在调试 Edge 的"
+                                "独立 DeepSeek 窗口登录一次"
+                            )
+
             solver = DeepSeekSolver(
-                api_key=DEEPSEEK_API_KEY,
-                base_url=DEEPSEEK_BASE_URL,
-                model=DEEPSEEK_MODEL,
-                enable_search=DEEPSEEK_ENABLE_SEARCH
+                provider_mode=mode,
+                chatgpt_web_client=chatgpt_client,
+                deepseek_web_client=deepseek_client,
+                provider_failure_cooldown=CHATGPT_WEB_RETRY_COOLDOWN,
             )
-            logger.info("AI解题器初始化完成")
+            logger.info(
+                "AI解题器初始化完成（%s）",
+                provider_mode_label(solver.provider_mode),
+            )
             return solver
         except Exception as e:
             logger.error(f"AI解题器初始化失败: {e}")
@@ -480,13 +550,18 @@ class CaptureThread(QThread):
             and self._answer_labels(answer_item)
         )
 
+    def _question_identity(self, result: Dict) -> str:
+        """用 OCR 识别出的题目内容生成本此运行内的题目身份。
+
+        题目上的序号/锚点可能因翻页或 OCR 噪声重复，也可能在同一页内
+        指向新题；因此本程序按 OCR 题目正文+选项（含题型）判断是否为
+        同一道题，而不是只看题号。相同身份在本次启动中只上传/请求一次。
+        """
+        body = f"{result.get('question_type', '')}\n{self._question_key(result)}"
+        return "ocr:" + self._normalize_text(body)[:260]
+
     def _sample_anchor(self, result: Dict) -> str:
-        anchor = str(result.get("question_anchor") or "").strip()
-        if anchor:
-            return anchor
-        return "content:" + self._normalize_text(
-            self._question_key(result)
-        )[:200]
+        return self._question_identity(result)
 
     @staticmethod
     def _is_sampling_question(result: Dict) -> bool:
@@ -495,13 +570,11 @@ class CaptureThread(QThread):
         )
 
     def _should_resample(self, results: List[Dict]) -> bool:
-        max_samples = max(1, int(SAME_QUESTION_MAX_SAMPLES))
         for result in results:
             if not self._is_sampling_question(result):
                 continue
             anchor = self._sample_anchor(result)
-            samples = self.answer_samples.get(anchor, [])
-            if len(samples) < max_samples or anchor not in self.answer_final:
+            if anchor not in self.answer_final:
                 return True
         return False
 
@@ -665,11 +738,37 @@ class CaptureThread(QThread):
                 self.case_resume_title or "(空)",
             )
 
+    def _uses_web_screenshot(self) -> bool:
+        return getattr(self.ai, "provider_mode", "") in (
+            MODE_CHATGPT_WEB_ONLY, MODE_CHATGPT_WEB_FIRST, MODE_DEEPSEEK
+        )
+
+    @staticmethod
+    def _save_screenshot_for_ai(img) -> Optional[str]:
+        """保存当前截图供 ChatGPT 网页上传；调用方负责在帧结束时删除。"""
+        path = None
+        try:
+            fd, path = tempfile.mkstemp(
+                prefix="autoanswer_screenshot_", suffix=".png"
+            )
+            os.close(fd)
+            img.save(path, format="PNG")
+            return path
+        except Exception as e:  # pylint: disable=broad-except
+            logger.warning("保存题目截图失败，将回退 OCR 文本：%s", e)
+            if path:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+            return None
+
     def _process_frame(self):
         """处理单帧：默认按单题模式识别；可在 config.py 切回多题模式。"""
         if not self.ocr or not self.ai:
             return
 
+        screenshot_path = None
         try:
             t_total = time.time()
 
@@ -710,6 +809,15 @@ class CaptureThread(QThread):
                 return
             self.last_text = signature
 
+            if self._uses_web_screenshot():
+                screenshot_path = self._save_screenshot_for_ai(img)
+                if screenshot_path:
+                    batch_total = len(results)
+                    for batch_index, result in enumerate(results, 1):
+                        result["screenshot_path"] = screenshot_path
+                        result["screenshot_index"] = batch_index
+                        result["screenshot_total"] = batch_total
+
             logger.info(
                 "📝 识别到 %d 道题 | 截图:%.2fs OCR:%.2fs",
                 len(results), t1 - t0, t2 - t1
@@ -718,6 +826,7 @@ class CaptureThread(QThread):
             answers = []
             total = len(results)
             max_samples = max(1, int(SAME_QUESTION_MAX_SAMPLES))
+            chatgpt_mode = self._uses_web_screenshot()
             for index, result in enumerate(results, 1):
                 logger.info(
                     "  第%d题 [%s] 锚点:%s: %s...",
@@ -730,9 +839,15 @@ class CaptureThread(QThread):
                 samples: List[Dict] = []
                 anchor = ""
                 item_sampling_final = False
+                item_max_samples = max_samples
                 if self._is_sampling_question(result):
                     anchor = self._sample_anchor(result)
                     samples = self.answer_samples.setdefault(anchor, [])
+                    if any(
+                        sample.get("source") in AI_ANSWER_SOURCES
+                        for sample in samples
+                    ):
+                        item_max_samples = len(samples)
                     final = self.answer_final.get(anchor)
                     if final is not None:
                         answer = dict(final)
@@ -741,26 +856,35 @@ class CaptureThread(QThread):
                             "↺ 第%d题使用已汇总答案（%d次采样）",
                             index, len(samples)
                         )
-                    elif len(samples) >= max_samples:
+                    elif len(samples) >= item_max_samples:
                         answer = self._aggregate_samples(samples, result)
                         self.answer_final[anchor] = dict(answer)
                         item_sampling_final = True
                         logger.info(
                             "✅ 第%d题 采样汇总 %d/%d 答案: 【%s】 | 票数: %s",
-                            index, len(samples), max_samples,
+                            index, len(samples), item_max_samples,
                             self._answer_display(answer, result),
                             answer.get("sampling_summary", "")
                         )
                     else:
-                        # 第 1 次返回后立刻先把答案显示出来；后面 2~4 次
-                        # 不重复覆盖界面，第 4 次完成时再一次性汇总。
-                        # 这样不用每个样本都重新 OCR 一遍，也能更快拿到结果。
-                        while len(samples) < max_samples:
+                        # ChatGPT / DeepSeek 网页都按每题只请求一次执行。
+                        # 第 1 次网页样本返回后就立即固定答案，避免重复上传截图。
+                        while len(samples) < item_max_samples:
                             sample_number = len(samples) + 1
-                            self.status_signal.emit(
-                                f"正在采样 {index}/{total}"
-                                f"（{sample_number}/{max_samples}）..."
-                            )
+                            if chatgpt_mode and sample_number == 1:
+                                self.status_signal.emit(
+                                    f"正在请求网页 AI {index}/{total}..."
+                                )
+                            elif chatgpt_mode:
+                                self.status_signal.emit(
+                                    f"正在复核 {index}/{total}"
+                                    f"（{sample_number}/{item_max_samples}）..."
+                                )
+                            else:
+                                self.status_signal.emit(
+                                    f"正在采样 {index}/{total}"
+                                    f"（{sample_number}/{item_max_samples}）..."
+                                )
                             t3 = time.time()
                             sample = self.ai.solve(
                                 result,
@@ -770,7 +894,7 @@ class CaptureThread(QThread):
                             )
                             t4 = time.time()
 
-                            if sample.get('source') == 'DeepSeek':
+                            if sample.get('source') in AI_ANSWER_SOURCES:
                                 self.api_count += 1
                             elif sample.get('source') == '本地库':
                                 self.hit_count += 1
@@ -782,16 +906,19 @@ class CaptureThread(QThread):
                             if not sample_valid:
                                 logger.info(
                                     "采样 %d/%d 失败: %s",
-                                    sample_number, max_samples,
+                                    sample_number, item_max_samples,
                                     sample.get("source", "unknown")
                                 )
                                 answer = samples[0] if samples else sample
                                 break
                             samples.append(dict(sample))
                             answer = sample
+                            if sample.get("source") in AI_ANSWER_SOURCES:
+                                # 网页 AI 每题只回答一次；一出现网页样本就固定。
+                                item_max_samples = len(samples)
                             logger.info(
                                 "✅ 第%d题 采样 %d/%d 答案: 【%s】 | 来源: %s | 耗时: %.2fs",
-                                index, len(samples), max_samples,
+                                index, len(samples), item_max_samples,
                                 self._answer_display(sample, result),
                                 sample.get('source', 'unknown'), t4 - t3
                             )
@@ -802,15 +929,15 @@ class CaptureThread(QThread):
                                 )
                             if (
                                 sample_number == 1
-                                and max_samples > 1
+                                and item_max_samples > 1
                                 and total == 1
                             ):
                                 interim = self._build_answer_item(
                                     sample, result, samples,
-                                    max_samples, False
+                                    item_max_samples, False
                                 )
                                 self.result_signal.emit(interim)
-                            if len(samples) >= max_samples:
+                            if len(samples) >= item_max_samples:
                                 answer = self._aggregate_samples(
                                     samples, result
                                 )
@@ -818,7 +945,7 @@ class CaptureThread(QThread):
                                 item_sampling_final = True
                                 logger.info(
                                     "✅ 第%d题 采样汇总 %d/%d 答案: 【%s】 | 票数: %s",
-                                    index, len(samples), max_samples,
+                                    index, len(samples), item_max_samples,
                                     self._answer_display(answer, result),
                                     answer.get("sampling_summary", "")
                                 )
@@ -834,7 +961,7 @@ class CaptureThread(QThread):
                             answer.get("sampling_finalized")
                         )
                 else:
-                    key = self._question_key(result)
+                    key = self._question_identity(result)
                     cached = self.answer_cache.get(key)
                     if cached is not None:
                         answer = dict(cached)
@@ -845,7 +972,7 @@ class CaptureThread(QThread):
                         answer = self.ai.solve(result)
                         t4 = time.time()
 
-                        if answer.get('source') == 'DeepSeek':
+                        if answer.get('source') in AI_ANSWER_SOURCES:
                             self.api_count += 1
                         elif answer.get('source') == '本地库':
                             self.hit_count += 1
@@ -872,7 +999,7 @@ class CaptureThread(QThread):
                     item_sampling_final = False
 
                 item = self._build_answer_item(
-                    answer, result, samples, max_samples,
+                    answer, result, samples, item_max_samples,
                     item_sampling_final
                 )
                 answers.append(item)
@@ -889,11 +1016,17 @@ class CaptureThread(QThread):
                 self.answers_signal.emit(answers)
 
             runtime = time.time() - self.start_time
-            stats = f"运行: {int(runtime)}s | API: {self.api_count}次 | 本地: {self.hit_count}次"
+            stats = f"运行: {int(runtime)}s | AI调用: {self.api_count}次 | 本地: {self.hit_count}次"
             self.status_signal.emit(stats)
 
         except Exception as e:
             logger.error(f"处理帧失败: {e}")
+        finally:
+            if screenshot_path:
+                try:
+                    os.remove(screenshot_path)
+                except OSError:
+                    pass
 
     def _process_case_frame(self):
         """案例页：三栏 OCR -> 按轮次生成提问模板或最终判断。"""
@@ -1002,16 +1135,16 @@ class CaptureThread(QThread):
             if from_cache:
                 answer = dict(cached_answer)
                 t3 = t4 = time.time()
-                logger.info("同一轮已分析过，复用案例缓存，未调用 API")
-                self.status_signal.emit("本轮已有答案，未重复调用 API")
+                logger.info("同一轮已分析过，复用案例缓存，未调用网页 AI")
+                self.status_signal.emit("本轮已有答案，未重复调用网页 AI")
             else:
                 t3 = time.time()
                 answer = self.ai.solve(case_result)
                 t4 = time.time()
-                if answer.get("source") == "DeepSeek":
+                if answer.get("source") in AI_ANSWER_SOURCES:
                     self.api_count += 1
                 if (
-                    answer.get("source") == "DeepSeek"
+                    answer.get("source") in AI_ANSWER_SOURCES
                     and answer.get("answer") not in ("?", "", None)
                 ):
                     self.case_cache[cache_key] = dict(answer)
@@ -1053,16 +1186,16 @@ class CaptureThread(QThread):
 
             runtime = time.time() - self.start_time
             stats = (
-                f"运行: {int(runtime)}s | API: {self.api_count}次 | "
+                f"运行: {int(runtime)}s | AI调用: {self.api_count}次 | "
                 f"本地: {self.hit_count}次"
             )
             if from_cache:
-                stats += " | 本轮已缓存（未重复调用 API）"
+                stats += " | 本轮已缓存（未重复调用网页 AI）"
             if self.paused and self.case_auto_resume:
                 stats += " | 案例模式：离开此页后自动恢复普通扫描"
             self.status_signal.emit(stats)
             logger.info(
-                "⏱ 案例页总计:%.2fs | 截图:%.2fs | OCR:%.2fs | API:%.2fs",
+                "⏱ 案例页总计:%.2fs | 截图:%.2fs | OCR:%.2fs | 网页AI:%.2fs",
                 time.time() - t_total, t1 - t0, t2 - t1, t4 - t3,
             )
 
@@ -1266,7 +1399,7 @@ class AutoAnswerApp:
 
         runtime = time.time() - self.thread.start_time
         logger.info(f"运行时长: {int(runtime)}秒")
-        logger.info(f"API调用次数: {self.thread.api_count}")
+        logger.info(f"AI调用次数: {self.thread.api_count}")
         logger.info(f"本地库命中: {self.thread.hit_count}")
 
         self.thread.stop()
@@ -1281,25 +1414,13 @@ class AutoAnswerApp:
 
 def main():
     print("\n" + "=" * 50)
-    print("  DeepSeek 自动答题助手 v2.0")
-    print("  基于 RapidOCR + DeepSeek API")
+    print("  AutoAnswer 自动答题助手 v2.0")
+    print("  基于 RapidOCR + ChatGPT网页 / DeepSeek网页")
+    print(f"  AI模式: {provider_mode_label(AI_PROVIDER_MODE)}")
     print("=" * 50 + "\n")
 
     # 检查依赖
     check_dependencies()
-
-    # 检查API密钥
-    if not DEEPSEEK_API_KEY or DEEPSEEK_API_KEY.startswith("sk-your-"):
-        print("\n" + "=" * 50)
-        print("❌ 错误：未配置 DeepSeek API 密钥")
-        print("=" * 50)
-        print("\n请在 AutoAnswer_ai 目录下创建 .env 文件，写入：")
-        print("  DEEPSEEK_API_KEY=你的密钥")
-        print("也可以设置环境变量 DEEPSEEK_API_KEY")
-        print("获取地址：https://platform.deepseek.com/")
-        print("=" * 50)
-        input("\n按回车退出...")
-        sys.exit(1)
 
     try:
         app = AutoAnswerApp()

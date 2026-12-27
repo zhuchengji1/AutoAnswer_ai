@@ -2,7 +2,7 @@
 
 ![Python](https://img.shields.io/badge/Python-3.10%2B-blue?logo=python&logoColor=white)
 ![RapidOCR](https://img.shields.io/badge/OCR-RapidOCR-orange?logo=opencv&logoColor=white)
-![DeepSeek](https://img.shields.io/badge/AI-DeepSeek-green?logo=openai&logoColor=white)
+![AI](https://img.shields.io/badge/AI-DeepSeek%20%2F%20ChatGPT-green?logo=openai&logoColor=white)
 ![PyQt5](https://img.shields.io/badge/GUI-PyQt5-purple?logo=qt&logoColor=white)
 ![License](https://img.shields.io/badge/License-MIT-yellow)
 
@@ -10,15 +10,15 @@
 >
 > **智答助手 — 基于 AI 的屏幕 OCR 智能答题工具**
 
-一款基于 AI 的桌面辅助答题工具。框选屏幕区域，程序截图、识别题目文字、解析选项，调用大模型推理出答案，结果显示在半透明悬浮窗上。支持单选题、多选题、判断题、填空题以及没有选项的主观题/开放题；选项没有 A/B/C/D 标签时会按版面顺序拆开，并用“第一个选项/第二个选项”这种中文序号表述；还支持“案例背景 + AI 协作对话 + 初步观点”三栏页面：非最后一轮给出当前分析、缺失数据、可追问的思考问题和提问模板，最后一轮才给最终判断；可维护本地题库，命中即返回，未命中则调用 DeepSeek API 作答。OCR 引擎采用 RapidOCR，体积小，无需安装庞大的深度学习框架，开箱即用。支持全局快捷键一键框选、暂停、手动触发识别，操作顺滑不打断工作流。适用于允许使用辅助工具的练习、模拟测验、案例复盘等场景。
+一款基于 AI 的桌面辅助答题工具。框选屏幕区域，程序截图、识别题目文字、解析选项，调用大模型推理出答案，结果显示在半透明悬浮窗上。支持单选题、多选题、判断题、填空题以及没有选项的主观题/开放题；选项没有 A/B/C/D 标签时会按版面顺序拆开，并用“第一个选项/第二个选项”这种中文序号表述；还支持“案例背景 + AI 协作对话 + 初步观点”三栏页面：非最后一轮给出当前分析、缺失数据、可追问的思考问题和提问模板，最后一轮才给最终判断；可维护本地题库，命中即返回，未命中时默认用 **ChatGPT网页** 作答。用户也可以自行选择启用 **DeepSeek网页备选** 或只用 **DeepSeek网页**。网页模式会把普通题的当前截图上传一次，并在本次运行中复用同一个对话；同一道题被 OCR 多次识别到不会重复上传，新题会继续上传到同一个对话。案例模式使用 OCR 文本。OCR 引擎采用 RapidOCR，体积小，无需安装庞大的深度学习框架，开箱即用。支持全局快捷键一键框选、暂停、手动触发识别，操作顺滑不打断工作流。适用于允许使用辅助工具的练习、模拟测验、案例复盘等场景。
 
-> **使用边界**：本项目只做本地屏幕 OCR 和模型推理，不是浏览器自动化程序，不会自动点击、填写或提交网页。不得用于违反考试、竞赛或平台规则的实时答题。请先确认目标场景允许使用此类辅助工具。
+> **使用边界**：本项目不会操作、点击、填写或提交被识别的题目页面。网页模式只会在单独启动的 Microsoft Edge 调试窗口中操作对应的 AI 对话页：默认普通题把当前题目窗口截图上传给 ChatGPT；只有用户自行启用 DeepSeek 备选/DeepSeek 模式时才会使用 DeepSeek 网页。案例模式使用 OCR 文本。它不会对题目页面做任何自动点击或提交。截图可能包含页面上的其他信息，请只在允许的场景使用。不得用于违反考试、竞赛或平台规则的实时答题。请先确认目标场景允许使用此类辅助工具。
 
 ---
 
 ## 🤖 给 AI Agent 的部署入口
 
-如果由 AI Agent 负责部署，请先阅读 **[AGENTS.md](AGENTS.md)**，其中包含环境要求、安装、Key 配置、离线验证、启动和合规边界。
+如果由 AI Agent 负责部署，请先阅读 **[AGENTS.md](AGENTS.md)**，其中包含环境要求、安装、网页登录、离线验证、启动和合规边界。
 
 最短流程：
 
@@ -26,7 +26,7 @@
 git clone https://github.com/zhuchengji1/AutoAnswer_ai.git
 cd AutoAnswer_ai
 .\setup.bat
-# 让用户在自己的 .env 中填入 DEEPSEEK_API_KEY（不要打印/提交 Key）
+# 不需要任何 API Key；默认只打开 ChatGPT 调试窗口并登录。DeepSeek 备选由用户自行选择启用
 .\.venv\Scripts\python.exe verify_install.py
 .\start.bat
 ```
@@ -84,25 +84,28 @@ cd AutoAnswer_ai
 - **灰色水印预处理**：浅色页面检测到较多灰色文字时，OCR 前自动把低饱和浅灰像素擦白；默认用 Otsu 自动估算阈值，能处理深浅不一的灰色水印，同时保留黑色正文和彩色文字；清理后若识别无效会自动回退原图
 - **网页单选题适配**：自动清理单选框圆圈在 OCR 中产生的 `（`、`）`、`Q`、`O` 等前缀，避免选项丢失或合并（例如 `QD.` 恢复为 `D.`）；支持清理在线笔试框架文字（`第X套`、`第X/Y题`、`单选·5分`、提交按钮、题型参考、顶部用户名等）
 - **非题目页保护**：首页导航、答题卡、题库/考试列表等页面即使有可点击文字，也会因为没有题目线索而被跳过，避免把导航误当题目乱选
-- **题号锚点**：在过滤页面 UI 之前，从原始 OCR 中识别 `第X/Y题`、`第X题`、`第X套`、`题号：X` 或行首编号，结合套号生成如 `set1|q3` 的锚点；水印里的用户名/学号数字不会当成题号，识别不到时退回题目内容特征
+- **题号锚点**：在过滤页面 UI 之前，从原始 OCR 中识别 `第X/Y题`、`第X题`、`第X套`、`题号：X` 或行首编号，结合套号生成如 `set1|q3` 的锚点；水印里的用户名/学号数字不会当成题号。锚点用于日志和辅助定位；本次运行判断“是否同一道题”使用 OCR 正文+选项，而不是只看题号
 - **漏行兜底**：水印遮挡导致选项少于 4 个时，自动将清理后的画面先放大 1.5 倍重跑 OCR；仍不足时再放大 2.0 倍，始终保留更完整的选项
 - 完整支持中文、中英混排等复杂文本版式
 
 ### 🤖 AI 智能推理
-- 集成 **DeepSeek API**，支持快速准确的答案推理
-- 可选 **联网搜索增强**（`enable_search`），实时获取最新事实信息
+- **默认只用 ChatGPT 网页**：`chatgpt_web_only` 是默认模式，不启动 DeepSeek 窗口，也不自动回退。DeepSeek 备选需要用户自行在 `.env` 中选择 `chatgpt_web_first`（ChatGPT 主选 + DeepSeek 网页备选）或 `deepseek`（只用 DeepSeek 网页）。不再调用 DeepSeek API，也不需要任何 API Key。
+- **DeepSeek 备选由用户选择**：`chatgpt_web_first` 下，ChatGPT 未连接、未登录、遇到 Cloudflare/人机验证、页面异常、发送失败或等待超时时，才改用同一个调试 Edge 中独立窗口里的 **DeepSeek网页**；默认模式下 ChatGPT 失败就直接提示失败，不启动 DeepSeek。
+- **本次运行一次对话**：默认每次启动后首次使用 ChatGPT 时新建一个对话，并把对话名称设为当时的 `YYYY-MM-DD HH:MM:SS`，本次运行中该网页的所有题目都复用这一个对话（包括不同的新题）。如果指定了本次任务的 ChatGPT 对话 URL，则优先打开并复用它；否则按配置新建/继续当前对话。ChatGPT 和 DeepSeek 是两个不同网站，因此各自使用自己的对话；程序不会在每题之间反复新建对话。
+- **每题只上传一次**：ChatGPT / DeepSeek 网页都按“每题只请求一次、普通题只上传一次当前截图”执行。程序会拿 OCR 识别出的题目正文+选项作为本次运行的题目身份：同一道题即使被多次截图/OCR，也不会再次上传；OCR 确认是新题时才上传，并仍发到同一个对话里。题号相同但 OCR 内容已经变化，也会当作新题处理。
+- **调试 Edge**：启动时如果没有调试端口，会自动启动独立的 Microsoft Edge（可用 `CHATGPT_WEB_AUTO_LAUNCH_EDGE` 关闭）。默认只准备 ChatGPT 窗口；只有用户选择启用 DeepSeek 时才另开 DeepSeek 独立窗口。首次登录状态由独立用户目录长期保存。窗口可以放在其他窗口后面，但不要最小化，也不要在窗口内切走聊天标签页。
 - 支持 **主观题作答**：无选项题目会分点给出要点，默认提示控制在 300 字以内；长答案自动换行并保持在屏幕内。字数上限可在 `ai_solver.py` 的 `SUBJECTIVE_MAX_CHARS` 调整
 - **解析分点**：解析会用编号分点说明依据（最多 3 点），不再只给一行短句
 - **先解析后答案**：客观题改为先写计算/理由，再在最后输出最终答案；模型先给答案时也不会与后续解析互相矛盾
-- **同题四次采样**：题号锚点不变时，一道选择题最多自动向 API 提交 4 次，当前 4 次 temperature 全部为 0，尽量减少随机性；第 1 次返回后立即显示第一次答案，随后在同一份 OCR 结果上继续调用第 2~4 次（不重复 OCR、2/3 次不覆盖界面），第 4 次完成后再显示汇总；平票取首次结果。次数可在 `config.py` 的 `SAME_QUESTION_MAX_SAMPLES` 调整，设为 1 即关闭采样；温度可在 `SAME_QUESTION_SAMPLE_TEMPERATURES` 调整
-- **答案带内容与备选**：悬浮窗绿色答案区现在同时显示选项字母和选项文字；第 4 次汇总后，会在绿色下方用红色列出“可能是（未选中）”的选项及出现次数
+- **一题一次，不再四次采样**：`SAME_QUESTION_MAX_SAMPLES` 默认已改为 `1`；网页 AI 即使该值被调大，也会在首个网页答案返回后立即固定，避免重复上传截图。原先的多次采样聚合代码仅作为本地/显式扩展保留。
+- **答案带内容**：悬浮窗绿色答案区会同时显示选项字母和选项文字；无字母选项会用“第一个选项/第二个选项”表述
 - **悬浮窗加宽**：普通题目内容区宽度从 620/800 调整为 900/1180，方便完整显示较长选项；案例页也同步加宽
 - **数值与约束核对**：题目含退款、补贴、成本、容量、依赖、互斥或组合选项时，提示词会要求先列硬约束、逐步计算、逐项排错；程序还会对“B依赖A”这类依赖关系做选项预检，提前排除缺少前置项的不可交付组合
 - **题型判断**：根据题干和选项区分单选题、多选题、判断题、填空题和主观题；不会因为选项里出现“是否”就误判成判断题；也不会因为“最多选两项”中出现“多选”二字就误判成多选题
-- 可选 **多题模式**：将 `SINGLE_QUESTION_MODE` 设为 `False` 后，同一画面拆分出的题目分别作答，按“第1题/第2题”列出；相同题目会缓存，重复扫描不重复调用 API
-- 可在 `config.py` 的 `LOCAL_KNOWLEDGE` 中维护 **本地题库**，命中即返回，无需调用 API
-- 双层应答策略：本地缓存优先 → API 兜底
-- 自动重试机制（最多 3 次），含指数退避策略
+- 可选 **多题模式**：将 `SINGLE_QUESTION_MODE` 设为 `False` 后，同一画面拆分出的题目分别作答，按“第1题/第2题”列出；相同题目会缓存，重复扫描不重复调用 AI
+- 可在 `config.py` 的 `LOCAL_KNOWLEDGE` 中维护 **本地题库**，命中即返回，无需调用 AI
+- 多级应答策略：本地知识库 → ChatGPT网页（默认）；用户启用后才加入 DeepSeek网页备选
+- 自动重试机制（最多 3 次），含指数退避策略；主选网页失败后会短暂冷却，避免每次重复等待和重复发送
 
 ### 🧩 案例分析与 AI 协作
 - 适配“左侧题目 / 中间 AI 协作区 / 右侧初步观点”的三栏页面（牛客 AI 能力考核这类任务）
@@ -116,7 +119,7 @@ cd AutoAnswer_ai
   - 第5轮：收敛成稿
 - 非最后一轮的“本轮提问模板”按四段式组织：① 目标/假设 ② 已知关键事实 ③ 要补的数据/拆分/口径 ④ 要 AI 做的反证、判断或取舍；会自然融入一段话，不会机械写成小标题
 - 跨轮状态记忆：每轮会把已确认事实、假设、已定决策/边界/规则和仍缺数据写入 `case_state.json`，下一轮自动带入；回到第1轮、换最终任务或换任务时会自动清空旧记忆
-- 同一轮去重：同一最终任务、同一轮次再次按 `Ctrl+Alt+C` 时直接复用该轮缓存的结果，不重复调用 API；只有轮次变化后才重新分析
+- 同一轮去重：同一最终任务、同一轮次再次按 `Ctrl+Alt+C` 时直接复用该轮缓存的结果，不重复调用 AI；只有轮次变化后才重新分析
 - 悬浮窗标题会显示识别到的轮次和本轮定位，例如【本轮提问模板】（第4/5轮·反证、取舍与验证）或【最终判断】（第5/5轮·收敛成稿）；如果截取范围里没有顶部轮次，会显示“（轮次未识别）”
 - **非最后一轮**只做四件事，不给最终结论：
   - **【当前分析（待验证）】**：目前能确认的现象、可能假设、还不能下结论的地方
@@ -125,7 +128,7 @@ cd AutoAnswer_ai
   - **【本轮提问模板】**：可直接复制到中间 AI 协作区的具体提问，把关键数据请求和思考型追问串起来
 - **最后一轮**（例如第5/5轮）才输出 **【最终判断】**，优先逐项回答最终任务里的小问；流程分析类按“结论/核心问题 → 关键证据 → 方向判断 → 优先动作 → 风险与待验证 → 对初步观点的修正”组织；策略/方案类会要求给出明确结论与条件、开放/执行范围、人群/场景/功能限制、灰度路径、可执行指标与取舍依据，不能只复述数据
 - 最后一轮还会把生成的备忘录交给模型二次复核：对照最终任务检查是否漏掉人群分层、场景边界、功能限制、灰度路径、可执行指标或取舍依据；有缺项会直接重写补全（`CASE_FINAL_REVIEW=True` 时生效）
-- 悬浮窗底部提供复制按钮：非最后一轮是“复制提问模板”“复制分析/追问”，最后一轮是“复制最终判断”；不自动填写、不自动点击浏览器
+- 悬浮窗底部提供复制按钮：非最后一轮是“复制提问模板”“复制分析/追问”，最后一轮是“复制最终判断”；不会自动填写或点击题目页面（网页模式只会操作单独启动的调试浏览器）
 - 案例模式期间会暂停普通连续扫描；离开案例页后自动恢复，也可以用 `Ctrl+F2` 手动恢复。普通连续扫描会自动跳过案例页，避免把整页案例误当成一道主观题；普通题目仍用 `Ctrl+F3` 识别
 
 ### 🖥️ 无感桌面体验
@@ -136,13 +139,13 @@ cd AutoAnswer_ai
 - **答案与解析常驻**：识别出的答案和解析会一直保留，直到下一题或退出程序；状态提示显示在底部状态栏，不会覆盖解析
 - **全局快捷键** 控制，无需切换窗口
 - 线程安全架构：UI 线程与捕获线程通过 Qt 信号完全解耦
-- 内容去重：题目文字与上一次基本相同（忽略空格、标点，相似度默认 ≥ 0.90）时自动跳过，不重新作答、不重复调用 API
+- 内容去重：题目文字与上一次基本相同（忽略空格、标点，相似度默认 ≥ 0.90）时自动跳过；本次运行内相同 OCR 题目身份也会复用答案，不重新上传/调用 AI
 
 ### ⚡ 性能优化
 - 启动时模型预热，消除首次推理延迟
 - 轻量 ONNX 推理，CPU 占用与内存消耗极低
 - 可配置扫描间隔，灵活平衡响应速度与资源占用
-- 精简 Prompt 设计（客观题 `max_tokens=450`，主观题 `max_tokens=1000`，`temperature=0.0`）
+- 精简 Prompt 设计（客观题 `max_tokens=450`，主观题 `max_tokens=1000`，`temperature=0.0`）；网页模式每题固定一次请求
 
 ---
 
@@ -161,7 +164,7 @@ graph TB
         CT[CaptureThread]
         MSS[mss<br/>屏幕截图]
         OCR[OCREngine<br/>RapidOCR]
-        AI[DeepSeekSolver<br/>本地库 + API]
+        AI[DeepSeekSolver<br/>本地库 + 主备路由]
     end
 
     HK -- Qt信号 --> APP
@@ -185,7 +188,7 @@ graph TB
 **数据流：**
 1. `mss` 对用户指定的屏幕区域进行截图
 2. `OCREngine`（RapidOCR）提取文字并解析为结构化题目数据
-3. `DeepSeekSolver` 优先查询本地知识库，未命中则调用 API
+3. `DeepSeekSolver` 优先查询本地知识库，未命中则按 `AI_PROVIDER_MODE` 调用 ChatGPT网页（默认）；只有用户显式启用时才会使用 DeepSeek网页备选/DeepSeek模式
 4. 结果通过 Qt 信号传递至 `AnswerOverlay` 悬浮窗展示
 
 
@@ -218,18 +221,76 @@ copy .env.example .env
 ```
 
 
-### 配置 API 密钥
+### 登录网页（无需 API Key）
 
-复制 `.env.example` 为 `.env`，填入你的 DeepSeek API 密钥：
+本版本**不再调用 DeepSeek API，也不需要任何 API Key**。`.env` 中的 `DEEPSEEK_API_KEY` 已不再读取，可以删除。
 
+默认只用 ChatGPT 网页。直接运行 `start.bat`，程序会准备一个独立的 Microsoft Edge 调试窗口（独立用户目录，端口 `127.0.0.1:9222`）：
 
-DEEPSEEK_API_KEY=sk-你的密钥
+- **ChatGPT 窗口**：登录 https://chatgpt.com/
 
-密钥不再写进 `config.py`；也可以直接用环境变量 `DEEPSEEK_API_KEY`。
-`DEEPSEEK_BASE_URL`、`DEEPSEEK_MODEL` 也可在 `.env` 或环境变量中覆盖；`DEEPSEEK_ENABLE_SEARCH` 默认关闭。
+DeepSeek 网页**默认不启动、不使用**。如果用户自行选择启用 DeepSeek 备选（启动时按 `Y`，或把 `.env` 设为 `AI_PROVIDER_MODE=chatgpt_web_first`）或只用 DeepSeek（`deepseek`），程序才会另开一个 **DeepSeek 窗口**，届时需要在该窗口登录一次 https://chat.deepseek.com/。
 
+### 起始对话：时间命名的新对话（默认）
 
-> 🔑 前往 [DeepSeek 开放平台](https://platform.deepseek.com/) 获取密钥
+默认情况下，程序每次启动后首次使用 ChatGPT 时新建一个对话，并把这个对话的名称设为当时的 `YYYY-MM-DD HH:MM:SS`。本次运行中所有截图都固定提交到这个对话；程序退出后，下次启动会再新建一个时间命名的新对话。
+
+### 可选：固定复用某个已有 ChatGPT 对话
+
+如果某次希望复用已有对话，而不是新建时间命名的对话，可以在 `.env` 中填写该对话 URL：
+
+```dotenv
+CHATGPT_WEB_CONVERSATION_URL=https://chatgpt.com/c/你的对话ID
+```
+
+- 首次使用 ChatGPT 时程序会打开这个对话，本次运行的所有题目都固定提交到这里，不会新建对话。
+- 如果打不开这个对话（链接失效/无法加载等），程序会新建一个对话，并把对话名称改成当前具体时间（`YYYY-MM-DD HH:MM:SS`）；同一次运行的所有截图仍然都走这个新对话。
+- 留空时不指定对话，按 `CHATGPT_WEB_NEW_CHAT` 的规则处理（默认首次新建一个对话）。
+
+登录状态会长期保存在 `%LOCALAPPDATA%\AutoAnswer_ai\chatgpt-browser-profile`，以后不需要重复登录。如果出现 Cloudflare、验证码或其他验证，请先在对应调试窗口里手动完成，程序不会绕过验证。
+
+调试窗口保持当前活动标签页打开即可放在其他窗口后面，但**不要最小化**、不要在窗口里切换到其他标签页；程序不会对题目页面做任何点击或提交。也可以先手动运行 `start_chatgpt_browser.bat` 只打开 ChatGPT 调试窗口。若不想自动启动 Edge，可设置 `CHATGPT_WEB_AUTO_LAUNCH_EDGE=false`。
+
+> 如果 `.env` 保持默认的 `chatgpt_web_only`，运行 `start.bat` 时控制台会询问：
+>
+> `Enable DeepSeek web backup for this run? [Y=yes / N=ChatGPT only; default N after 10s]`
+>
+> 按 `Y` 才启用，`N` 或 10 秒不操作都默认只用 ChatGPT；这个选择只影响本次启动。若直接把 `.env` 改成 `chatgpt_web_first` 或 `deepseek`，启动时不再询问。批处理提示使用英文是为了避免 Windows 命令行的中文编码解析问题。
+
+### AI 网页模式与配置（DeepSeek 备选默认关闭）
+
+`.env` 默认使用 `AI_PROVIDER_MODE=chatgpt_web_only`：
+
+```dotenv
+AI_PROVIDER_MODE=chatgpt_web_only
+# 下面均为可选，默认值如下
+CHATGPT_WEB_CDP_URL=http://127.0.0.1:9222
+CHATGPT_WEB_TIMEOUT=120
+CHATGPT_WEB_RETRY_COOLDOWN=60
+CHATGPT_WEB_NEW_CHAT=true
+CHATGPT_WEB_AUTO_LAUNCH_EDGE=true
+# 可选：本次任务固定复用的 ChatGPT 对话 URL；留空时按 CHATGPT_WEB_NEW_CHAT 处理
+# CHATGPT_WEB_CONVERSATION_URL=https://chatgpt.com/c/你的对话ID
+# 只有用户自行启用 DeepSeek 备选/DeepSeek 模式时才会用到：
+# DEEPSEEK_WEB_CHAT_URL=https://chat.deepseek.com/
+# DEEPSEEK_WEB_TIMEOUT=120
+# DEEPSEEK_WEB_NEW_CHAT=true
+```
+
+- `chatgpt_web_only`（默认）：只用 ChatGPT 网页；**不启动 DeepSeek 窗口，也不会自动回退 DeepSeek**。ChatGPT 失败时直接提示失败。
+- `chatgpt_web_first`（用户自行启用，别名 `gpt_web_first`）：ChatGPT 网页主选；失败、未登录、Cloudflare/验证、页面异常、发送失败或超时时改用 DeepSeek 网页。启用后程序会打开 DeepSeek 独立窗口。
+- `deepseek`：只用 DeepSeek 网页，不调用 ChatGPT；用户需自行在 DeepSeek 窗口登录。
+- 别名 `chatgpt` / `gpt` / `gpt_web` / `chatgpt_web` 等价于 `chatgpt_web_only`。
+- 启用方式：运行 `start.bat` 时按控制台询问选择 `Y`（只对本次启动生效）；或把 `.env` 中的 `AI_PROVIDER_MODE` 永久改为 `chatgpt_web_first`（带备选）/`deepseek`（只用 DeepSeek）后重启。也可以在启动命令前设置同名环境变量。是否需要 DeepSeek 由用户自己决定；默认 `chatgpt_web_only` 下不会自动启动 DeepSeek 窗口或回退。
+- `CHATGPT_WEB_CONVERSATION_URL`：可选。填写本次任务的对话 URL 后，首次使用 ChatGPT 直接打开并固定复用这个对话，不再新建；打不开时新建对话并把名称设为当前具体时间，本次运行仍只用这个新对话。
+- `CHATGPT_WEB_NEW_CHAT`：仅在未指定 `CHATGPT_WEB_CONVERSATION_URL` 时生效。`true`：每次启动后首次使用 ChatGPT 时新建对话，并把名称设为当时的 `YYYY-MM-DD HH:MM:SS`，本次运行中所有 ChatGPT 题目复用它；`false`：继续固定使用当前对话。DeepSeek 同理使用 `DEEPSEEK_WEB_NEW_CHAT`。
+- 普通题：ChatGPT / DeepSeek 都只看上传的截图（不把 OCR 文本作为提示词）；案例模式使用 OCR 文本。
+- **同一道题不重复上传**：每次运行中，程序用 OCR 识别出的题目正文+选项（含题型）判断题目身份；先前已上传/回答过的同一道题再次出现在截图中时直接复用答案，不再上传；OCR 确认是新题时才上传，并继续使用**同一个对话**。题号相同但内容变化也按新题处理。
+- **一次运行一个对话（每个启用的网站）**：不同的新题都追加到该网站本次运行固定的对话里，不会每题新建对话。ChatGPT 和 DeepSeek 是不同的网站，各自使用自己的对话；如果用户启用了回退，某道题由 ChatGPT 失败后交给 DeepSeek，它会在 DeepSeek 的本次运行对话中，后续可继续在该对话中追加。
+- 每题只请求一次；原先 DeepSeek 的 4 次采样不再用于网页 AI。`CHATGPT_WEB_RETRY_COOLDOWN` 是主选失败后跳过等待的冷却秒数（仅在启用回退时生效）。
+- 普通题、案例模式都不会操作题目页面；程序只操作已启用网页的调试 Edge 窗口中的 AI 对话页。
+
+悬浮窗来源会显示 `[ChatGPT网页]` 或 `[DeepSeek]`（后者表示 DeepSeek 网页）。截图会临时写入系统临时目录，并在一帧处理结束后删除。若调试端口 `http://127.0.0.1:9222` 没有监听，请先关闭该独立 Edge 的所有调试窗口，再重新运行 `start.bat` 或 `start_chatgpt_browser.bat`。
 
 ### 启动运行
 
@@ -243,7 +304,7 @@ DEEPSEEK_API_KEY=sk-你的密钥
 .\.venv\Scripts\python.exe main.py
 ```
 
-先运行一次离线检查（不调用 API）：
+先运行一次离线检查（不联网）：
 
 ```powershell
 .\.venv\Scripts\python.exe verify_install.py
@@ -253,18 +314,20 @@ DEEPSEEK_API_KEY=sk-你的密钥
 首次启动：
 1. 按 `Ctrl+F1` 框选包含题目的屏幕区域（可以包含多道带题号的题）；或者把目标窗口点到最前面，按 `Ctrl+Alt+B` 绑定该窗口（识别范围会跟随窗口移动/缩放）
 2. 程序启动后默认先暂停，不会自动扫描；先打开真正的题目页，按 `Ctrl+Alt+B` 绑定该浏览器窗口，再按 `Ctrl+F2` 开始连续扫描；也可以按 `Ctrl+F3` 手动识别当前一次
-3. 请让测试页面所在的浏览器窗口保持在最前面、不要被终端或其他窗口挡住；第一次答案通常约 3 秒显示，4 次采样汇总通常约 6–9 秒完成
+3. 请让测试页面所在的浏览器窗口保持在最前面、不要被终端或其他窗口挡住；网页回复时间取决于 ChatGPT / DeepSeek 在线生成速度，每题只请求一次。
 4. 用鼠标按住悬浮窗可以拖动位置，松手后会自动记住
+
+> 默认启动程序时只准备 ChatGPT 的独立 Edge 调试窗口；首次登录 ChatGPT（登录状态会保留），再回到题目窗口按 `Ctrl+Alt+B` 绑定。只有你在启动提示中按 `Y` 或在 `.env` 中选择启用 DeepSeek 备选/DeepSeek 模式时，程序才会另开 DeepSeek 窗口并需要登录。调试窗口保持打开但不必置于最前；不要在窗口内切走聊天标签页。
 
 > 如果希望启动后立即自动扫描，可在 `config.py` 把 `AUTO_START_SCANNING` 设为 `True`；默认是 `False`。
 
 > 首页、答题卡、题库导航等页面没有题目，不会作答；程序会跳过这些页面，避免把“首页/搜公司/答题卡”误当成题目。必须进入真正的答题页。
 
-> 自动扫描只会在绑定的目标窗口位于前台时进行；切到终端、聊天窗口或其他程序时会暂停截图，切回测试窗口后恢复。同一浏览器的其他标签页仍算同一个窗口，切换标签后插件会读取当前标签内容；离开测试标签页前建议按 `Ctrl+F2` 暂停，或者把测试页面放到独立浏览器窗口再绑定。
+> 自动扫描只会在绑定的目标窗口位于前台时进行；切到终端、聊天窗口或其他程序时会暂停截图，切回测试窗口后恢复。同一浏览器的其他标签页仍算同一个窗口，切换标签后插件会读取当前标签内容；离开测试标签页前建议按 `Ctrl+F2` 暂停，或者把测试页面放到独立浏览器窗口再绑定。这里的“目标窗口”是你绑定题目的浏览器；调试 Edge 窗口保持打开即可，不需要置于最前。
 
 > 窗口模式下截取的是“窗口当前可见的内容区域”。对 Edge / Chrome 等 Chromium 浏览器，会自动只截取网页正文（不包含标签栏/地址栏）；其他窗口截取客户区。如果窗口被其他窗口完全挡住或最小化，将无法读取，请让它保持可见。悬浮窗默认不会出现在截屏结果中（Windows 10 2004+），所以即使悬浮在网页上也不会干扰识别；如果确实需要把悬浮窗也截进去，可在 `config.py` 把 `EXCLUDE_OVERLAY_FROM_CAPTURE` 设为 `False`。
 
-> 默认是单题模式：每次只识别一道题。若一次框选里确实包含多道题，可在 `config.py` 把 `SINGLE_QUESTION_MODE` 设为 `False`；程序会按题号（如 `1.`、`第2题`）或星号 `*` 等标记自动拆分，逐题调用模型并在悬浮窗里按题列出答案。题目越多耗时越长；相同题目会缓存，避免重复调用。
+> 默认是单题模式：每次只识别一道题。若一次框选里确实包含多道题，可在 `config.py` 把 `SINGLE_QUESTION_MODE` 设为 `False`；程序会按题号（如 `1.`、`第2题`）或星号 `*` 等标记自动拆分，逐题调用模型并在悬浮窗里按题列出答案。题目越多耗时越长；相同 OCR 题目会缓存，避免重复调用/重复上传。
 
 ### 案例分析与 AI 协作页
 
@@ -287,10 +350,18 @@ DEEPSEEK_API_KEY=sk-你的密钥
 
 | 参数 | 默认值 | 说明 |
 |------|--------|------|
-| `DEEPSEEK_API_KEY` | `""` | DeepSeek API 密钥 |
-| `DEEPSEEK_BASE_URL` | `https://api.deepseek.com/v1` | API 端点地址 |
-| `DEEPSEEK_MODEL` | `deepseek-chat` | 模型选择：`deepseek-chat`（快速）或 `deepseek-reasoner`（推理更强） |
-| `DEEPSEEK_ENABLE_SEARCH` | `False` | 是否向接口传 `enable_search`（仅部分服务商支持） |
+| `AI_PROVIDER_MODE` | `"chatgpt_web_only"` | AI 模式：默认 `chatgpt_web_only` 只用 ChatGPT网页；`chatgpt_web_first` 才启用 DeepSeek网页备选；`deepseek` 只用 DeepSeek网页。别名 `chatgpt`/`gpt_web`/`chatgpt_web` 等价于只用 ChatGPT；可在 `.env` 设置 |
+| `CHATGPT_WEB_CDP_URL` | `http://127.0.0.1:9222` | Edge 调试浏览器的本机 CDP 地址；端口需与自动启动/`start_chatgpt_browser.bat` 一致 |
+| `CHATGPT_WEB_CHAT_URL` | `https://chatgpt.com/` | ChatGPT对话页地址，一般无需修改 |
+| `CHATGPT_WEB_TIMEOUT` | `120` | 单次等待 ChatGPT 网页回复的最长秒数；复杂问题可能需要更久 |
+| `CHATGPT_WEB_RETRY_COOLDOWN` | `60` | 仅在启用 DeepSeek 备选时生效：主选网页失败后多少秒内直接使用备选 |
+| `CHATGPT_WEB_CDP_TIMEOUT` | `3` | 连接调试端口的短超时（秒） |
+| `CHATGPT_WEB_NEW_CHAT` | `True` | 未指定 `CHATGPT_WEB_CONVERSATION_URL` 时：每次启动后首次使用 ChatGPT 是否新建对话；新建对话的名称设为当时的 `YYYY-MM-DD HH:MM:SS`；`False` 表示继续固定使用当前对话 |
+| `CHATGPT_WEB_CONVERSATION_URL` | `""` | 可选：固定复用的 ChatGPT 对话 URL；指定后不新建，打不开则新建并把名称设为当前具体时间（`YYYY-MM-DD HH:MM:SS`） |
+| `CHATGPT_WEB_AUTO_LAUNCH_EDGE` | `True` | 启动程序时若调试端口未打开，是否自动启动独立的 Microsoft Edge 调试窗口；默认只准备 ChatGPT 窗口；启用 DeepSeek 备选时才另开 DeepSeek 独立窗口 |
+| `DEEPSEEK_WEB_CHAT_URL` | `https://chat.deepseek.com/` | DeepSeek网页地址，一般无需修改 |
+| `DEEPSEEK_WEB_TIMEOUT` | `120` | 单次等待 DeepSeek 网页回复的最长秒数 |
+| `DEEPSEEK_WEB_NEW_CHAT` | `True` | 每次启动后首次使用 DeepSeek 时是否新建一个对话；本次运行所有 DeepSeek 题目复用该对话 |
 | `SCAN_INTERVAL` | `1.0` | 屏幕扫描间隔（秒） |
 | `DEDUPE_SIMILARITY` | `0.90` | 前后文字相似度达到该值就认为页面未变，跳过重复识别（0～1，越大越严格） |
 | `SINGLE_QUESTION_MODE` | `True` | 每次只识别一道题；设为 `False` 才启用一屏多题自动拆分 |
@@ -298,8 +369,8 @@ DEEPSEEK_API_KEY=sk-你的密钥
 | `HOTKEY_SELECT_WINDOW` | `ctrl+alt+b` | 把当前前台窗口设为识别目标（不用 Ctrl+F4，避免误关浏览器标签页） |
 | `HOTKEY_CASE` | `ctrl+alt+c` | 案例分析页：非最后一轮给分析/数据缺口/思考问题/提问模板，最后一轮才给最终判断 |
 | `AUTO_START_SCANNING` | `False` | 启动后是否自动开始连续扫描；默认关闭，需先绑定窗口再按 `Ctrl+F2` 开始 |
-| `SAME_QUESTION_MAX_SAMPLES` | `4` | 同一题号最多采样次数；第 4 次后汇总，设为 `1` 关闭多次采样 |
-| `SAME_QUESTION_SAMPLE_TEMPERATURES` | `(0.0, 0.0, 0.0, 0.0)` | 每次采样的 temperature；全部为 0 更稳定，调高可产生差异 |
+| `SAME_QUESTION_MAX_SAMPLES` | `1` | 已改为每题一次；ChatGPT / DeepSeek 网页即使调大该值也会在首个网页答案后固定，不再重复上传截图。多次采样聚合代码仅保留为显式扩展 |
+| `SAME_QUESTION_SAMPLE_TEMPERATURES` | `(0.0, 0.0, 0.0, 0.0)` | 旧多次采样的 temperature 配置；当前网页模式每题一次，不生效 |
 | `SCAN_ONLY_WHEN_TARGET_FOREGROUND` | `True` | 绑定窗口模式下，只有目标窗口位于前台时才自动截图识别，避免扫到终端/其他窗口 |
 | `OCR_WATERMARK_MODE` | `"auto"` | 灰色水印处理：`off` 关闭；`auto` 浅色页面检测到较多灰字时处理；`always` 始终处理 |
 | `OCR_WATERMARK_METHOD` | `"otsu"` | 水印清理阈值：`otsu` 自动估算（推荐）；`threshold` 使用固定灰度阈值 |
@@ -336,18 +407,24 @@ AutoAnswer_ai/
 ├── AGENTS.md             # AI Agent 自动部署说明
 ├── setup.bat             # 创建 .venv、安装依赖、生成 .env
 ├── start.bat             # 启动桌面程序（优先用 .venv 的基础 Python + 依赖，避开低完整性启动器）
-├── verify_install.py     # 离线检查依赖和 Key（不调用 API）
+├── start_chatgpt_browser.bat  # 手动启动带调试端口的独立 Edge（通常由 start.bat 自动启动）
+├── verify_install.py     # 离线检查依赖、Microsoft Edge 和配置（不联网）
 ├── requirements.txt      # Python 依赖
 ├── LICENSE               # MIT 许可证
 ├── main.py               # 程序入口，线程调度，快捷键管理
 ├── ocr_engine.py         # RapidOCR 封装 — 图像预处理、文字提取、题目解析、案例三栏拆分
-├── ai_solver.py          # DeepSeek API 客户端 — 本地知识库查询、API 调用、响应解析
+├── ai_solver.py          # AI 解题器 — 本地知识库、提示词、响应解析、主备切换
+├── llm_providers.py      # ChatGPT网页 / DeepSeek网页提供方与失败回退路由
+├── chatgpt_web.py        # 通过 CDP 操作外部 ChatGPT 网页的客户端
+├── deepseek_web.py       # 通过 CDP 操作外部 DeepSeek 网页的客户端（独立窗口、截图上传）
+├── chatgpt_browser.py    # 按需自动启动带调试端口的独立 Edge（网页模式）
+├── browser_cdp.py        # Chrome DevTools Protocol 最小客户端（只用标准库）
 ├── case_memory.py        # 案例模式跨轮状态记忆
 ├── option_labels.py      # 选项中文序号处理（第一个选项/第二个选项……）
 ├── overlay.py            # PyQt5 悬浮窗 — 答案展示、自适应尺寸、复制按钮、拖动并记住位置
 ├── window_target.py      # Windows 窗口绑定 — 获取前台窗口并跟随其客户区
 ├── region_selector.py    # 可视化屏幕区域选择器，支持实时坐标反馈
-├── config.py             # 集中配置 — API 密钥、快捷键、本地知识库
+├── config.py             # 集中配置 — AI 网页主备模式、ChatGPT/DeepSeek网页、快捷键、本地知识库
 ├── capture_region.json   # 持久化的捕获区域坐标（自动生成）
 ├── case_state.json       # 案例模式跨轮记忆（自动生成，回到第1轮时清空）
 └── README.md             # 本文件
@@ -364,15 +441,15 @@ AutoAnswer_ai/
 | 屏幕截图（`mss`） | ~10–30 ms |
 | OCR 推理（RapidOCR ONNX） | ~1.7–4.5 s（遮挡严重时会自动 1.5×/2.0× 放大重试） |
 | 本地知识库查询 | < 1 ms |
-| DeepSeek API 调用（单次） | ~1 s（偶发响应延迟） |
-| **第一次答案（截图+OCR+第1次API）** | **约 3 s** |
-| **4 次采样汇总（最终答案）** | **约 6–9 s** |
+| ChatGPT网页调用（单次） | 约 5–30 s，取决于 ChatGPT 生成速度和是否深度思考；默认超时 120 s 后回退 |
+| DeepSeek网页调用（单次） | 约 5–30 s，取决于 DeepSeek 是否深度思考和网页响应；默认超时 120 s |
+| **第一次答案（截图+OCR+网页AI）** | 取决于所登录网页的在线生成速度（通常十几秒到数十秒） |
 | **端到端（本地命中）** | **~150–400 ms** |
 
-> 实测基准：Windows 11、Python 3.14、1304×772 窗口、20 道单选、每题 4 次 temperature=0 采样；17 道正常题最终耗时 5.45–9.36 秒，平均约 6.66 秒。若 API 偶发 30 秒级延迟，单题耗时会相应变长。
+> 网页模式每题只请求一次并上传一次截图，同一网站本次运行的所有题目共用一个对话；耗时主要受网页响应速度、登录状态、Cloudflare/人机验证和对话变长影响。默认模式下 ChatGPT 失败会直接报错；只有用户启用 `chatgpt_web_first` 时，失败后才会经历一次连接/超时/错误等待，然后由 DeepSeek 网页备选；两者是不同网站，备选题会在 DeepSeek 自己的本次对话里。若调试浏览器未运行，程序不会调用任何 API，而是等连接失败后尝试备选（如已启用）/报错。
 
 
-> 💡 **提示：** 在 `config.py` 的 `LOCAL_KNOWLEDGE` 中添加领域相关条目，可以最大化本地命中率，减少 API 调用次数与延迟。
+> 💡 **提示：** 在 `config.py` 的 `LOCAL_KNOWLEDGE` 中添加领域相关条目，可以最大化本地命中率，减少网页 AI 调用次数与等待时间。
 
 ---
 
@@ -428,7 +505,7 @@ AutoAnswer_ai/
 <details>
 <summary><b>同一画面里有多道题，是怎么处理的？</b></summary>
 
-默认是**单题模式**，不自动拆题。需要一屏多题时，在 `config.py` 中把 `SINGLE_QUESTION_MODE` 设为 `False`；程序会按题号行（如 `1.`、`2.`、`第3题`）或必答题星号 `*` 等标记把 OCR 文本切成多个题目块，再逐个解析、逐个调用模型，最后在悬浮窗中按“第1题、第2题……”列出答案和解析。每道题单独调用模型，所以题目越多耗时越长；解析过的题目会在内存中缓存，重复扫描同一道题不会再次请求 API。
+默认是**单题模式**，不自动拆题。需要一屏多题时，在 `config.py` 中把 `SINGLE_QUESTION_MODE` 设为 `False`；程序会按题号行（如 `1.`、`2.`、`第3题`）或必答题星号 `*` 等标记把 OCR 文本切成多个题目块，再逐个解析、逐个调用模型，最后在悬浮窗中按“第1题、第2题……”列出答案和解析。每道题单独调用模型，所以题目越多耗时越长；解析过的题目会在内存中缓存，重复扫描同一道题不会再次上传/请求 AI。
 
 </details>
 
@@ -444,9 +521,46 @@ RapidOCR 使用 ONNX Runtime 作为推理后端，无需安装庞大的 PaddlePa
 </details>
 
 <details>
-<summary><b>可以使用其他大模型服务商吗？</b></summary>
+<summary><b>ChatGPT 网页模式怎么启用？DeepSeek 备选怎么开/怎么关？</b></summary>
 
-可以。`DeepSeekSolver` 使用 OpenAI 兼容的 API 格式，你可以将其指向任何支持相同接口的服务商（如 OpenAI、Moonshot / Kimi、智谱 GLM、通过 Ollama / vLLM 部署的本地模型等），只需修改 `config.py` 中的 `DEEPSEEK_BASE_URL` 和 `DEEPSEEK_API_KEY` 即可。
+1. 默认模式已经是 `chatgpt_web_only`，`.env` 中不需要任何 API Key。直接运行 `start.bat`，只需要登录 ChatGPT。默认**不会**打开 DeepSeek 窗口，也不会自动回退 DeepSeek；`start.bat` 启动时若问是否启用备选，`N` 或 10 秒不按即为只用 ChatGPT。
+2. 如果用户自己决定启用 DeepSeek 备选，把 `.env` 改成 `AI_PROVIDER_MODE=chatgpt_web_first` 并重启程序。程序才会另开一个独立的 DeepSeek 调试窗口；首次登录 https://chat.deepseek.com/。只用 DeepSeek 则设为 `deepseek`。
+3. 正常时来源会显示 `[ChatGPT网页]`；若出现了 `[DeepSeek]`，说明你启用了备选且 ChatGPT 调用失败。若启用了备选但一直回退，请检查：
+   - 调试浏览器是否仍在运行（默认端口 `http://127.0.0.1:9222`）；
+   - ChatGPT 窗口里的 ChatGPT 是否仍处于登录状态，是否弹出了 Cloudflare/验证码/安全验证；
+   - 启用备选时，ChatGPT / DeepSeek 是否各自在独立调试窗口的当前活动标签页；不要把 DeepSeek 作为标签页塞进 ChatGPT 窗口，也不要在窗口内切走聊天标签页；
+   - `CHATGPT_WEB_CDP_URL` 是否与 `start_chatgpt_browser.bat` 的端口一致，`CHATGPT_WEB_AUTO_LAUNCH_EDGE` 是否为 `true`；
+   - 是否已有另一个 Edge 使用同一用户目录以非调试模式运行（需关闭后重启）；
+   - ChatGPT / DeepSeek 网页是否改版导致输入框、图片上传入口、新建对话或消息读取失效（可查看 `main.log` 的具体错误）。
+
+   程序不会绕过登录或人机验证；需要先在调试窗口里人工完成。普通题上传截图失败时，只有启用了 `chatgpt_web_first` 才会尝试 DeepSeek 网页；案例模式始终使用 OCR 文本。启用备选时 ChatGPT 失败后默认 60 秒内不再重复尝试，直接使用 DeepSeek 网页；可调整 `CHATGPT_WEB_RETRY_COOLDOWN`。默认 `chatgpt_web_only` 下失败就直接提示，不会启动或回退 DeepSeek。
+
+</details>
+
+<details>
+<summary><b>为什么 ChatGPT 又新建了一个对话？怎么固定用本次任务的第一个对话？</b></summary>
+
+默认不需要设置；程序每次启动后首次使用 ChatGPT 时会新建一个对话，并把名称设为当时的 `YYYY-MM-DD HH:MM:SS`，本次运行的所有截图都走这个对话。如果确实想复用已有对话，在 `.env` 里设置 `CHATGPT_WEB_CONVERSATION_URL=https://chatgpt.com/c/当前任务对话ID`，程序会打开并固定复用它；若这个 URL 无法打开，才会新建时间命名的新对话。留空时按 `CHATGPT_WEB_NEW_CHAT` 的规则首次新建。
+</details>
+
+<details>
+<summary><b>同一道题的截图会不会被重复上传？</b></summary>
+
+不会。每次运行中，程序用 OCR 识别出的题目正文+选项（含题型）作为题目身份：同一道题被截到多次、OCR 多次识别到时，会复用本次运行已经得到的答案，不再上传给 ChatGPT 或 DeepSeek；OCR 确认是新题时才上传，并且继续追加到本次运行固定的同一个对话里。题号相同但 OCR 内容变成另一道题，也会按新题处理。ChatGPT 答案和 DeepSeek 备选答案各自只请求一次。
+
+</details>
+
+<details>
+<summary><b>为什么 ChatGPT 和 DeepSeek 不是同一个对话？</b></summary>
+
+它们是两个不同的网站，无法共享同一个网页对话。程序保证：在同一个网站里，本次运行所有不同的题目都追加到本次启动时新建的那个对话；如果你启用了回退且某道题由 ChatGPT 失败后交给 DeepSeek，它会在 DeepSeek 自己的本次运行对话中，之后 DeepSeek 的题目继续复用该对话。两个网站各保持一个对话，不会每题新建。
+
+</details>
+
+<details>
+<summary><b>DeepSeek 网页窗口提示未登录/验证失败怎么办？</b></summary>
+
+只有用户启用了 `chatgpt_web_first` 或 `deepseek` 时才会打开这个窗口。在**独立 DeepSeek 调试窗口**中登录 https://chat.deepseek.com/；如果出现 Cloudflare 或人机验证，手动完成后保持窗口打开。不要关闭它，也不要把它作为标签页放在 ChatGPT 窗口里。程序启动时如果发现 DeepSeek 页面在后台标签页，会尝试重新打开独立窗口。若窗口被最小化，请先恢复显示。
 
 </details>
 
@@ -507,7 +621,7 @@ RapidOCR 使用 ONNX Runtime 作为推理后端，无需安装庞大的 PaddlePa
 ---
 
 <p align="center">
-  <sub>使用 RapidOCR、DeepSeek 和 PyQt5 构建 ❤️</sub>
+  <sub>使用 RapidOCR、ChatGPT/DeepSeek 网页版和 PyQt5 构建 ❤️</sub>
 </p>
 
 

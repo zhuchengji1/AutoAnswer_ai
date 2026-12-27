@@ -13,5 +13,6 @@ __pycache__/
 *.pyc
 .venv/
 prototype_*.png
+autoanswer_screenshot_*.png
 dist/
 *.zip

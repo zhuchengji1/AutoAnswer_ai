@@ -1,4 +1,4 @@
-"""题型识别与无标签选项拆分测试（不调用 API、不加载 OCR 模型）。"""
+"""题型识别与无标签选项拆分测试（不调用网页 AI、不加载 OCR 模型）。"""
 from ocr_engine import OCREngine
 
 

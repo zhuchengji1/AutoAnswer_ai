@@ -1,8 +1,7 @@
-# ================== DeepSeek API配置 ==================
-# 密钥优先从环境变量或本目录下的 .env 文件读取，避免把 Key 写进代码。
-# .env 文件内容示例（只写一行）：
-#   DEEPSEEK_API_KEY=sk-xxxxxxxxxxxxxxxx
-# 也可以设置 DEEPSEEK_BASE_URL / DEEPSEEK_MODEL / DEEPSEEK_ENABLE_SEARCH。
+# ================== 本地环境配置 ==================
+# 从同目录 .env 读取 KEY=VALUE，也可以用环境变量。
+# 当前版本不使用 DeepSeek API，也不需要 DEEPSEEK_API_KEY。
+# AI 服务通过调试 Edge 中已登录的 ChatGPT / DeepSeek 网页访问。
 
 import os
 from pathlib import Path
@@ -29,18 +28,77 @@ def _load_local_env() -> None:
 
 _load_local_env()
 
-# 从 https://platform.deepseek.com/ 获取API密钥
-DEEPSEEK_API_KEY = os.environ.get("DEEPSEEK_API_KEY", "")
+# ================== AI 主选 / 备选模式 ==================
+# chatgpt_web_only    = 只用外部浏览器里的 ChatGPT 网页（默认；不启动 DeepSeek 窗口）
+# chatgpt_web_first   = ChatGPT 网页主选；失败/超时后改用 DeepSeek 网页备选
+# deepseek            = 只用外部浏览器里的 DeepSeek 网页（不再调用 DeepSeek API）
+# 别名 chatgpt/gpt_web/chatgpt_web 等价于只选 ChatGPT；gpt_web_first 等价于带备选。
+AI_PROVIDER_MODE = os.environ.get(
+    "AI_PROVIDER_MODE", "chatgpt_web_only"
+).strip().lower()
 
-# DeepSeek API地址
-DEEPSEEK_BASE_URL = os.environ.get("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1")
+# ================== 外部 ChatGPT 网页配置 ==================
+# 由 start_chatgpt_browser.bat 启动的独立 Microsoft Edge；需保持运行并登录 ChatGPT。
+CHATGPT_WEB_CDP_URL = os.environ.get(
+    "CHATGPT_WEB_CDP_URL", "http://127.0.0.1:9222"
+).rstrip("/")
 
-# 模型选择：deepseek-chat(便宜+联网) / deepseek-reasoner(推理强)
-DEEPSEEK_MODEL = os.environ.get("DEEPSEEK_MODEL", "deepseek-chat")
+# ChatGPT 首页地址（一般不需要修改）
+CHATGPT_WEB_CHAT_URL = os.environ.get(
+    "CHATGPT_WEB_CHAT_URL", "https://chatgpt.com/"
+)
 
-# 是否启用联网搜索（仅当你的模型服务商支持 enable_search 时才开启）
-DEEPSEEK_ENABLE_SEARCH = os.environ.get(
-    "DEEPSEEK_ENABLE_SEARCH", "false"
+# 单次等待 ChatGPT 网页回复的最长秒数；复杂问题可能需要更久
+CHATGPT_WEB_TIMEOUT = float(os.environ.get("CHATGPT_WEB_TIMEOUT", "120"))
+
+# 主选网页失败后多少秒内跳过它，直接用备选，避免每次重复等待。
+CHATGPT_WEB_RETRY_COOLDOWN = float(
+    os.environ.get("CHATGPT_WEB_RETRY_COOLDOWN", "60")
+)
+
+# 连接调试端口的短超时（秒）
+CHATGPT_WEB_CDP_TIMEOUT = float(
+    os.environ.get("CHATGPT_WEB_CDP_TIMEOUT", "3")
+)
+
+# 每次启动程序后首次使用 GPT 时，是否新建一个 ChatGPT 对话。
+# true：首次使用自动打开 /new 新建一个对话，本次运行所有题目复用该对话；
+# false：不新建，继续使用 Edge 里当前打开的对话，但本次运行仍固定使用它。
+CHATGPT_WEB_NEW_CHAT = os.environ.get(
+    "CHATGPT_WEB_NEW_CHAT", "true"
+).strip().lower() in ("1", "true", "yes", "on")
+
+# 本次任务要复用的 ChatGPT 对话 URL。留空时按 CHATGPT_WEB_NEW_CHAT 的原有规则。
+# 指定后，首次使用 ChatGPT 会打开该对话（不新建），本次运行所有题目都固定用它；
+# 如果无法打开/激活这个对话，则新建一个对话，并以当前具体时间重命名它，
+# 本次运行的所有题目仍使用这个新对话。
+CHATGPT_WEB_CONVERSATION_URL = os.environ.get(
+    "CHATGPT_WEB_CONVERSATION_URL", ""
+).strip()
+
+# 启动程序时，如果本机调试端口没有打开，是否自动启动独立的 Microsoft Edge。
+# 首次使用时仍需在该 Edge 窗口中登录 ChatGPT / DeepSeek 网页；
+# 登录状态会保存在独立用户目录中。
+CHATGPT_WEB_AUTO_LAUNCH_EDGE = os.environ.get(
+    "CHATGPT_WEB_AUTO_LAUNCH_EDGE", "true"
+).strip().lower() in ("1", "true", "yes", "on")
+
+# ================== 外部 DeepSeek 网页配置 ==================
+# 与 ChatGPT 共用同一个独立 Edge 调试浏览器和调试端口。
+DEEPSEEK_WEB_CHAT_URL = os.environ.get(
+    "DEEPSEEK_WEB_CHAT_URL", "https://chat.deepseek.com/"
+)
+
+# 单次等待 DeepSeek 网页回复的最长秒数
+DEEPSEEK_WEB_TIMEOUT = float(
+    os.environ.get("DEEPSEEK_WEB_TIMEOUT", "120")
+)
+
+# 每次启动程序后首次使用 DeepSeek 时，是否新建一个 DeepSeek 对话。
+# true：首次使用自动点“开启新对话”，本次运行所有题目复用该对话；
+# false：不新建，继续使用当前 DeepSeek 对话，并在本次运行中固定使用它。
+DEEPSEEK_WEB_NEW_CHAT = os.environ.get(
+    "DEEPSEEK_WEB_NEW_CHAT", "true"
 ).strip().lower() in ("1", "true", "yes", "on")
 
 # ================== 屏幕捕获配置 ==================
@@ -64,9 +122,9 @@ HOTKEY_EXIT = "ctrl+q"              # 退出
 # 扫描间隔（秒）
 SCAN_INTERVAL = 1.0
 
-# 同一道题的多次采样。题目序号不变时，最多向 API 提交这么多次，
-# 第 4 次后用多数票汇总；设为 1 可关闭采样。
-SAME_QUESTION_MAX_SAMPLES = 4
+# 当前两个网页模式均按每题只请求一次、只上传一次截图执行，因此默认 1。
+# 这里保留原来的多次采样配置与聚合代码，仅作为以后显式开启时的扩展点。
+SAME_QUESTION_MAX_SAMPLES = 1
 # 每次采样的 temperature；全部保持 0，尽量减少模型随机性、让重复采样更稳定。
 # 如果希望产生不同答案用于比较，可自行调高后面的值（例如 0.0, 0.2, 0.4, 0.6）。
 SAME_QUESTION_SAMPLE_TEMPERATURES = (0.0, 0.0, 0.0, 0.0)
@@ -120,5 +178,5 @@ EXCLUDE_OVERLAY_FROM_CAPTURE = True
 
 # Local Knowledge 本地知识库
 # 格式：{"条目名": {"keys": ["关键词1", "关键词2"], "answer": "A", "detail": "解析"}}
-# 识别文本中包含任意一个关键词即命中，可直接返回答案，不调用 API。
+# 识别文本中包含任意一个关键词即命中，可直接返回答案，不调用网页 AI。
 LOCAL_KNOWLEDGE = {}

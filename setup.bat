@@ -38,8 +38,10 @@ echo.
 echo [AutoAnswer] Installation complete.
 echo.
 echo Next steps:
-echo   1. Open .env and replace sk-your-api-key-here with your DeepSeek API key.
-echo   2. Run: .venv\Scripts\python.exe verify_install.py
-echo   3. Start with start.bat, open a question page, press Ctrl+Alt+B, then Ctrl+F2.
+echo   1. Start with start.bat. By default only the ChatGPT debug window is opened.
+echo   2. Log in to ChatGPT once and keep the window open.
+echo   3. DeepSeek backup is off by default. start.bat asks once per run; default is No.
+echo   4. Optional check: .venv\Scripts\python.exe verify_install.py
+echo   5. Open a question page, bind it with Ctrl+Alt+B, then press Ctrl+F2.
 echo.
 exit /b 0

@@ -19,6 +19,7 @@ from main import (
 )
 from PyQt5.QtWidgets import QApplication
 
+import main as main_module
 from ai_solver import DeepSeekSolver
 from config import AUTO_START_SCANNING, SCAN_ONLY_WHEN_TARGET_FOREGROUND
 from ocr_engine import OCREngine
@@ -577,10 +578,10 @@ def test_sampling_summary() -> bool:
     return ok
 
 
-def test_sampling_pipeline() -> bool:
+def _build_sampling_worker(ai):
     class Shot:
-        size = (2, 2)
-        bgra = b"\x00" * 16
+        size = (64, 48)
+        bgra = b"\x00" * (64 * 48 * 4)
 
     class FakeSct:
         def grab(self, region):
@@ -596,18 +597,70 @@ def test_sampling_pipeline() -> bool:
                 },
                 "question_type": "single_choice",
                 "raw_text": "第1套 / 测试卷\n第1／4题\n某平台采用新方案后转化率变化的原因是什么？",
-                "question_anchor": "set1|q1",
+                "question_anchor": "chatgpt-sampling|q1",
             }
 
+    worker = CaptureThread()
+    worker.region = {"left": 0, "top": 0, "width": 64, "height": 48}
+    worker.target_hwnd = 0
+    worker.sct = FakeSct()
+    worker.ocr = FakeOCR()
+    worker.ai = ai
+    return worker
+
+
+def test_chatgpt_single_answer() -> bool:
     class FakeAI:
+        provider_mode = "chatgpt_web_first"
+
+        def __init__(self):
+            self.calls = 0
+
+        def solve(self, data, temperature=None):
+            self.calls += 1
+            return {
+                "answer": "B",
+                "detail": "解析",
+                "source": "ChatGPT网页",
+                "question_type": "single_choice",
+            }
+
+    old_max = main_module.SAME_QUESTION_MAX_SAMPLES
+    main_module.SAME_QUESTION_MAX_SAMPLES = 4
+    try:
+        ai = FakeAI()
+        worker = _build_sampling_worker(ai)
+        received = []
+        worker.result_signal.connect(lambda item: received.append(item))
+        worker._process_frame()
+        worker._process_frame()
+    finally:
+        main_module.SAME_QUESTION_MAX_SAMPLES = old_max
+    final = received[-1] if received else {}
+    ok = (
+        ai.calls == 1
+        and len(received) == 1
+        and final.get("source") == "ChatGPT网页"
+        and final.get("sample_count") == 1
+        and final.get("sampling_count") == 1
+        and final.get("sampling_max") == 1
+        and final.get("sampling_finalized") is True
+    )
+    print("ChatGPT one answer:", "PASS" if ok else "FAIL")
+    return ok
+
+
+def test_deepseek_web_single_answer() -> bool:
+    class FakeAI:
+        provider_mode = "chatgpt_web_first"
+
         def __init__(self):
             self.calls = 0
             self.answers = ["B", "B", "C", "B"]
 
         def solve(self, data, temperature=None):
-            index = self.calls
+            answer = self.answers[self.calls] if self.calls < len(self.answers) else "B"
             self.calls += 1
-            answer = self.answers[index] if index < len(self.answers) else "B"
             return {
                 "answer": answer,
                 "detail": "解析",
@@ -615,29 +668,102 @@ def test_sampling_pipeline() -> bool:
                 "question_type": "single_choice",
             }
 
+    old_max = main_module.SAME_QUESTION_MAX_SAMPLES
+    main_module.SAME_QUESTION_MAX_SAMPLES = 4
+    try:
+        ai = FakeAI()
+        worker = _build_sampling_worker(ai)
+        received = []
+        worker.result_signal.connect(lambda item: received.append(item))
+        worker._process_frame()
+        worker._process_frame()
+    finally:
+        main_module.SAME_QUESTION_MAX_SAMPLES = old_max
+    final = received[-1] if received else {}
+    ok = (
+        ai.calls == 1
+        and len(received) == 1
+        and final.get("source") == "DeepSeek"
+        and final.get("sample_count") == 1
+        and final.get("sampling_max") == 1
+        and final.get("sampling_finalized") is True
+    )
+    print("DeepSeek web one answer:", "PASS" if ok else "FAIL")
+    return ok
+
+
+def test_ocr_identity_dedupes_same_question() -> bool:
+    class Shot:
+        size = (64, 48)
+        bgra = b"\x00" * (64 * 48 * 4)
+
+    class FakeSct:
+        def grab(self, region):
+            return Shot()
+
+    class StaleAnchorOCR:
+        def __init__(self):
+            self.calls = 0
+
+        def recognize(self, image):
+            self.calls += 1
+            if self.calls in (1, 2):
+                # 同一道题的第一帧与第二帧；第二帧 OCR 把题号误读成 q2。
+                return {
+                    "is_valid": True,
+                    "question": "会计核算的基本前提是什么？",
+                    "options": {
+                        "A": "会计主体", "B": "货币计量",
+                        "C": "持续经营", "D": "权责发生制",
+                    },
+                    "question_type": "single_choice",
+                    "raw_text": "第1套\n第1题\n会计核算的基本前提是什么？",
+                    "question_anchor": "set1|q1" if self.calls == 1 else "set1|q2",
+                }
+            # 同一题号锚点，但 OCR 内容已经变成另一道题。
+            return {
+                "is_valid": True,
+                "question": "下列哪项属于可再生能源？",
+                "options": {
+                    "A": "煤炭", "B": "风能", "C": "石油", "D": "天然气",
+                },
+                "question_type": "single_choice",
+                "raw_text": "第1套\n第2题\n下列哪项属于可再生能源？",
+                "question_anchor": "set1|q2",
+            }
+
+    class FakeAI:
+        provider_mode = "chatgpt_web_first"
+
+        def __init__(self):
+            self.calls = 0
+
+        def solve(self, data, temperature=None):
+            self.calls += 1
+            return {
+                "answer": "B",
+                "detail": "解析",
+                "source": "ChatGPT网页",
+                "question_type": "single_choice",
+            }
+
     worker = CaptureThread()
-    worker.region = {"left": 0, "top": 0, "width": 2, "height": 2}
+    worker.region = {"left": 0, "top": 0, "width": 64, "height": 48}
     worker.target_hwnd = 0
     worker.sct = FakeSct()
-    worker.ocr = FakeOCR()
+    worker.ocr = StaleAnchorOCR()
     worker.ai = FakeAI()
     received = []
     worker.result_signal.connect(lambda item: received.append(item))
-    for _ in range(2):
+    for _ in range(3):
         worker._process_frame()
-    final = received[-1] if received else {}
     ok = (
-        worker.ai.calls == 4
+        worker.ai.calls == 2
         and len(received) == 2
-        and received[0].get("sampling_count") == 1
-        and received[0].get("sampling_finalized") is False
-        and final.get("answer") == "B"
-        and final.get("sample_count") == 4
-        and final.get("sampling_finalized") is True
-        and final.get("answer_display") == "B. 乙"
-        and final.get("alternative_options") == ["C. 丙（1/4次）"]
+        and received[0].get("question") == "会计核算的基本前提是什么？"
+        and received[1].get("question") == "下列哪项属于可再生能源？"
     )
-    print("sampling pipeline:", "PASS" if ok else "FAIL")
+    print("OCR identity dedupe:", "PASS" if ok else "FAIL")
     return ok
 
 
@@ -658,7 +784,9 @@ def main() -> int:
         test_task_extract(),
         test_web_quiz_ocr_and_prompt(),
         test_sampling_summary(),
-        test_sampling_pipeline(),
+        test_chatgpt_single_answer(),
+        test_deepseek_web_single_answer(),
+        test_ocr_identity_dedupes_same_question(),
     ]
     print("ALL PASS" if all(results) else "SOME CHECKS FAILED")
     return 0 if all(results) else 1
