@@ -1,0 +1,17 @@
+.env
+api_key.txt
+capture_region.json
+overlay_position.json
+window_target.json
+test_overlay_position.json
+practice_*.png
+main.log
+crash.log
+case_state.json
+case_state.json.tmp
+__pycache__/
+*.pyc
+.venv/
+prototype_*.png
+dist/
+*.zip
