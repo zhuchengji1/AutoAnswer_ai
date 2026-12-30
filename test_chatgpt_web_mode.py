@@ -10,6 +10,8 @@ from chatgpt_web import (
     CHATGPT_NEW_CHAT_URL,
     ChatGPTConversationUnavailable,
     ChatGPTWebClient,
+    ChatGPTWebError,
+    ChatGPTWebPageRecoveryFailed,
     ChatGPTWebSubmissionUnconfirmed,
 )
 from llm_providers import (
@@ -836,6 +838,133 @@ def test_history_wait_uses_message_ids_after_refresh() -> bool:
     )
 
 
+def test_page_failure_restarts_edge_and_retries() -> bool:
+    class RecoveryClient(ChatGPTWebClient):
+        def __init__(self):
+            super().__init__(
+                cdp_url="http://127.0.0.1:1",
+                new_chat_per_session=True,
+            )
+            self.attempts = 0
+            self.restarts = 0
+            self.force_new_seen = []
+
+        def _ask_once(self, prompt, timeout=None, image_path=None):
+            self.attempts += 1
+            self.force_new_seen.append(self._force_new_chat)
+            if self.attempts == 1:
+                raise TimeoutError("page hung")
+            return "ok"
+
+        def _restart_browser_for_recovery(self):
+            self.restarts += 1
+            self._force_new_chat = True
+            return True
+
+    client = RecoveryClient()
+    result = client.ask("question")
+    return (
+        result == "ok"
+        and client.attempts == 2
+        and client.restarts == 1
+        and client.force_new_seen == [False, True]
+    )
+
+
+def test_page_recovery_failure_is_fatal() -> bool:
+    class FailingRecoveryClient(ChatGPTWebClient):
+        def __init__(self):
+            super().__init__(
+                cdp_url="http://127.0.0.1:1",
+                new_chat_per_session=True,
+            )
+            self.restarts = 0
+
+        def _ask_once(self, prompt, timeout=None, image_path=None):
+            raise TimeoutError("page hung")
+
+        def _restart_browser_for_recovery(self):
+            self.restarts += 1
+            return False
+
+    client = FailingRecoveryClient()
+    try:
+        client.ask("question")
+    except ChatGPTWebPageRecoveryFailed as exc:
+        return client.restarts == 1 and getattr(exc, "no_retry", False) is True
+    return False
+
+
+def test_upload_failure_is_recoverable() -> bool:
+    client = ChatGPTWebClient(
+        cdp_url="http://127.0.0.1:1",
+        new_chat_per_session=True,
+    )
+    return (
+        client._is_recoverable_page_error(
+            ChatGPTWebError("截图上传到 ChatGPT 未确认")
+        ) is True
+        and client._is_recoverable_page_error(
+            ChatGPTWebError("ChatGPT 输入框里已有未发送的草稿或附件")
+        ) is False
+    )
+
+
+def test_broken_conversation_starts_new_chat() -> bool:
+    class FakeConn:
+        def close(self):
+            pass
+
+    class BrokenPageClient(ChatGPTWebClient):
+        def __init__(self):
+            super().__init__(
+                cdp_url="http://127.0.0.1:1",
+                new_chat_per_session=True,
+            )
+            self.new_chat_calls = 0
+            self.state = {
+                "url": "https://chatgpt.com/c/broken",
+                "composerFound": False,
+                "conversationUnavailable": True,
+                "messages": [],
+                "generating": False,
+            }
+
+        def _open_connection(self):
+            return FakeConn()
+
+        def _ensure_chat_page(self, conn):
+            return self.state
+
+        def _wait_for_ready(self, conn):
+            raise ChatGPTConversationUnavailable("conversation failed to load")
+
+        def _state(self, conn, **kwargs):
+            return self.state
+
+        def _start_new_chat_session(self, conn, current=None):
+            self.new_chat_calls += 1
+            self._session_chat_ready = True
+            self._conversation_url = None
+            self._pending_fallback_title = "new-title"
+            return {
+                "url": "https://chatgpt.com/new",
+                "composerFound": True,
+                "messages": [],
+                "generating": False,
+                "userCount": 0,
+                "assistantCount": 0,
+            }
+
+        def _submit_and_wait(self, conn, prompt, initial_state=None,
+                             image_path=None):
+            return "ok"
+
+    client = BrokenPageClient()
+    result = client.ask("question")
+    return result == "ok" and client.new_chat_calls == 1
+
+
 def test_unconfirmed_submission_is_not_retried() -> bool:
     class Client:
         def __init__(self):
@@ -979,6 +1108,14 @@ def main() -> int:
          test_message_ids_handle_virtualized_counts),
         ("history wait after page refresh",
          test_history_wait_uses_message_ids_after_refresh),
+        ("broken conversation starts new chat",
+         test_broken_conversation_starts_new_chat),
+        ("page failure restarts Edge and retries",
+         test_page_failure_restarts_edge_and_retries),
+        ("page recovery failure is fatal",
+         test_page_recovery_failure_is_fatal),
+        ("upload failure is recoverable",
+         test_upload_failure_is_recoverable),
         ("unconfirmed submission is not retried",
          test_unconfirmed_submission_is_not_retried),
         ("unconfirmed submission blocks further sends",

@@ -104,6 +104,8 @@ $env:QT_QPA_PLATFORM = "offscreen"
 .\.venv\Scripts\python.exe test_option_labels.py
 .\.venv\Scripts\python.exe test_question_types.py
 .\.venv\Scripts\python.exe test_dedupe.py
+.\.venv\Scripts\python.exe test_mouse_hotkeys.py
+.\.venv\Scripts\python.exe test_screenshot_only.py
 .\.venv\Scripts\python.exe test_chatgpt_web_mode.py
 .\.venv\Scripts\python.exe test_deepseek_web_mode.py
 .\.venv\Scripts\python.exe test_chatgpt_auto_launch.py
@@ -121,24 +123,24 @@ $env:QT_QPA_PLATFORM = "offscreen"
 .\start.bat
 ```
 
-程序启动后**默认暂停**，不会自动扫描。指导用户按以下顺序操作：
+程序启动后**默认暂停/手动模式**，不会自动扫描。指导用户按以下顺序操作：
 
 1. 确认调试 Edge 中 ChatGPT 已登录；只有用户启用了 DeepSeek 备选/DeepSeek 模式时，才检查 DeepSeek 窗口。出现验证时先手动完成；
 2. 打开真正的题目页（不是网站首页或答题卡）；
 3. 把目标浏览器窗口置于前台，按 `Ctrl+Alt+B` 绑定窗口；
-4. 按 `Ctrl+F2` 开始连续扫描；
-5. 只想识别当前一次，可以按 `Ctrl+F3`；
-6. 退出旧实例用 `Ctrl+Q`，再重新运行 `start.bat` 才会加载新代码。
+4. 每题按一次**鼠标侧键（X1/X2）**，程序把当前窗口原始截图直接提交给 ChatGPT（`Ctrl+F3` 效果相同）；当前默认不运行 OCR、不去水印、不做题目去重。`Ctrl+F2` 连续扫描和案例模式在直接截图模式下停用；
+5. 退出旧实例用 `Ctrl+Q`，再重新运行 `start.bat` 才会加载新代码。
 
 当前版本：
 
-- 用 OCR 识别当前窗口；
+- **当前默认是直接截图模式**（`DIRECT_SCREENSHOT_MODE=True`）：按鼠标侧键/`Ctrl+F3` 只截取目标窗口原图并提交给 ChatGPT，不初始化 OCR、不去水印、不做题目身份/图像去重，也不会自动连续扫描；`Ctrl+F2` 与案例模式停用。把 `DIRECT_SCREENSHOT_MODE` 改为 `False` 才恢复旧的 OCR/去重/连续扫描逻辑；
 - 默认 `chatgpt_web_only`：只用 ChatGPT 网页，不启动 DeepSeek 窗口，也不自动回退；ChatGPT 失败时直接提示。只有用户显式选择 `chatgpt_web_first` 时才启用 DeepSeek 网页备选，`deepseek` 模式只用 DeepSeek 网页；
 - 若 `.env` 的 `CHATGPT_WEB_CONVERSATION_URL` 指定了本次任务对话，程序优先打开并固定复用该对话，不会新建；打不开时新建一个对话并按首次使用时的具体时间命名，同一次运行所有截图仍走该新对话；
-- 启用的网页都先把普通题当前截图作为唯一题目输入上传（OCR 文本只用于本地解析、题目身份和案例模式）；每题只请求一次、只上传一次截图；
+- 每次手动触发只请求一次、上传一张截图；直接截图模式按用户最新要求不做同题去重，每次侧键/`Ctrl+F3` 都提交一张；旧 OCR 模式才把 OCR 文本用于本地解析和去重；
 - 同一网站本次运行固定一个对话：默认首次使用 ChatGPT 时新建一个对话，并把名称设为当时的 `YYYY-MM-DD HH:MM:SS`；指定了 `CHATGPT_WEB_CONVERSATION_URL` 就复用该对话；否则按 `CHATGPT_WEB_NEW_CHAT` 新建/继续当前对话；所有不同题目都追加到这一个对话。启用 DeepSeek 时它和 ChatGPT 各一个独立对话，不会每题新建；
-- 每次运行用 OCR 题目正文+选项（含题型）判重：同一道题被多次截图/OCR 时不重复上传，OCR 确认新题时才上传；题号相同但内容变化也算新题；
-- 每题返回首个网页答案后即固定，不跑第 2~4 次采样；`SAME_QUESTION_MAX_SAMPLES` 默认 `1`；
+- 旧 OCR 模式（`DIRECT_SCREENSHOT_MODE=False`）才用 OCR 题目正文+选项判重：同一道题被多次截图/OCR 时不重复上传；直接截图模式不做任何题目去重，每次侧键/`Ctrl+F3` 都提交一张截图；
+- 每题返回首个网页答案后即固定，不跑第 2~4 次采样；`SAME_QUESTION_MAX_SAMPLES` 默认 `1`（直接截图模式下同题不缓存、不合并）；
+- 默认手动触发是**鼠标侧键 X1/X2**（`MOUSE_CAPTURE_ENABLED=True`、`MOUSE_CAPTURE_BUTTONS=("x1", "x2")`）：直接截图模式下按侧键提交一次原图；程序运行时用全局低层鼠标钩子拦截侧键，浏览器不会收到后退/前进等默认行为，退出后恢复；`Ctrl+F3` 仍等价。`Ctrl+F2` 仅旧 OCR 模式可用；需要时可改为只用 `x1`/`x2`、改用 `middle` 中键，或关闭；
 - 普通题和案例页都不会自动点击/填写/提交题目页面；默认只操作 ChatGPT 调试窗口，启用 DeepSeek 时才额外操作其独立窗口。
 
 ### 6. 验证运行（需要用户桌面）
@@ -148,7 +150,7 @@ Agent 若在无桌面会话中运行，无法验证悬浮窗/键鼠。此时：
 - 完成 `verify_install.py` 和离线测试；
 - 让用户双击 `start.bat`；
 - 让用户登录 ChatGPT 调试窗口，确认没有停在登录/验证页；只有用户启用了 DeepSeek 备选/DeepSeek 模式时，才一并检查 DeepSeek 窗口；
-- 让用户确认能看到悬浮窗，并按 `Ctrl+Alt+B`、`Ctrl+F2` 测试；
+- 让用户确认能看到悬浮窗，并按 `Ctrl+Alt+B`、鼠标侧键测试；旧 OCR 模式才按 `Ctrl+F2`；
 - 如果用户看到网盘/浏览器首页被识别，先确认其已进入题目页并重新绑定窗口。
 
 Agent 不应替用户输入账号、验证码、扫码或完成 Cloudflare；这些需要用户本人操作。
@@ -174,7 +176,7 @@ python -m venv .venv
 - 仍不行时右键 `start.bat` → “以管理员身份运行”；
 - 确认没有旧实例在后台（避免多个悬浮窗/热键钩子）。
 
-低完整性进程的全局键盘钩子通常收不到普通浏览器里的按键，但悬浮窗和 OCR 仍能正常启动。
+低完整性进程的全局键盘/鼠标钩子通常收不到普通浏览器里的按键，但悬浮窗和 OCR 仍能正常启动。若日志里有 `鼠标按键已注册` 但鼠标侧键无效，先确认程序是从资源管理器启动、且启动后没有其他实例；程序运行期间侧键会被全局拦截，退出后恢复。
 
 ### 找不到 Microsoft Edge / 调试端口没开
 
@@ -204,23 +206,26 @@ python -m venv .venv
 - 当前是真正的题目页，不是首页、答题卡汇总页或题库列表；
 - 浏览器窗口未被终端遮挡；
 - 已按 `Ctrl+Alt+B` 重新绑定；
-- 已按 `Ctrl+F2` 开始（默认不自动扫描）；
+- 已按鼠标侧键（或 `Ctrl+F3`）提交截图；直接截图模式下 `Ctrl+F2` 停用，旧 OCR 模式才用于连续扫描；
 - 悬浮窗没有被其他窗口覆盖。
 
 ## 修改代码时的注意点
 
 - 运行离线测试；至少通过 `test_case_mode.py`、`test_option_labels.py`、`test_question_types.py`、`test_deepseek_web_mode.py`、`test_chatgpt_web_mode.py`。
 - ChatGPT 长对话会虚拟化历史消息；判断是否收到新问题时必须使用页面消息 ID（`data-chatgpt-search-unit-key`），不要用可见 `userCount`/`assistantCount` 的增长。发送后无法确认的状态必须禁止自动重试/回退并暂停扫描，否则会把同一题重复发出很多次。复用对话前要等历史消息真正加载完。
+- 正常保持一次运行一个对话；如果当前对话无法加载、截图上传入口异常或 CDP 超时，才允许自动重启专用调试 Edge 并新建时间对话继续当前题。用户明确选择了这个“只在失败时恢复”的策略，不要擅自改成每 N 题自动换对话。自动重启不要使用宽泛的 `taskkill /IM msedge.exe`。
+- 图像像素去重（`image_dedupe.py`）当前按用户要求设为 `IMAGE_DEDUPE_ENABLED=True`、阈值 99%、像素容差 10（每个通道差值 ≤10 才算相同）。实测 95% 会把这套 20 题合并成 2 组；99% 下 20 题全部保留、未见误合并（仅页面内容，不含浏览器栏）。它只是 OCR 题目身份缓存之外的兜底；修改阈值/截图为整窗后必须重新验证，防止不同题目被合并。
+- 有些测评页顶部显示当前北京时间和每题倒计时，OCR 会把它们读进题目。`_strip_volatile_ui_text` 必须继续去掉“当前时间…（北京时间）”行和独立倒计时行；否则同一题每轮身份都变，会反复上传（真实案例：2026-12-30 15:33 对话里第 11 题重复 5 次）。
 - 不要提交：`.env`、日志、`capture_region.json`、`window_target.json`、`overlay_position.json`、`case_state.json`、`autoanswer_screenshot_*.png` 或其他题目截图。
-- 当前默认配置是 `AUTO_START_SCANNING = False`、`AI_PROVIDER_MODE = "chatgpt_web_only"`、`SAME_QUESTION_MAX_SAMPLES = 1`。`start.bat` 在默认模式下会询问一次是否启用 DeepSeek 备选（10 秒默认不启用）；这是用户选择，不要替用户自动选 `Y`。用户已明确要求：
+- 当前默认配置是 `DIRECT_SCREENSHOT_MODE = True`、`AUTO_START_SCANNING = False`、`AI_PROVIDER_MODE = "chatgpt_web_only"`、`SAME_QUESTION_MAX_SAMPLES = 1`。`start.bat` 在默认模式下会询问一次是否启用 DeepSeek 备选（10 秒默认不启用）；这是用户选择，不要替用户自动选 `Y`。用户已明确要求：
   - 默认每次运行新建一个 ChatGPT 对话，并用具体时间命名；同一次运行所有截图走同一个对话。只有用户明确要求时才复用指定的已有对话 URL。
-  - ChatGPT / DeepSeek 网页每题只请求一次、只上传一次截图；
+  - 每次手动触发只请求一次、只上传一张截图；直接截图模式不做同题去重，可按侧键多次提交；
   - 每个网站本次运行只用一个对话；默认 ChatGPT 新建时间命名对话；只有用户明确指定已有对话时才复用；
-  - 同一 OCR 题目不重复上传，新题继续追加到同一对话；
+  - 旧 OCR 模式下同一 OCR 题目不重复上传；当前直接截图模式按用户最新要求每次侧键都提交一张截图，不做同题去重；不同截图仍追加到同一个对话；
   - DeepSeek API 已删除，不要重新引入 API Key 或 OpenAI SDK 调用；
   - 两个网站各用一个独立的调试 Edge 窗口/活动标签页；
   - DeepSeek 备选默认关闭，只有用户自己选择启用时才启动 DeepSeek 窗口和回退；不要默认打开或替用户开启。
-  不要擅自改回每题新建对话、反复上传同一题或恢复第 2~4 次采样。
+  不要擅自改回每题新建对话、自动连续扫描/自动重复上传或恢复第 2~4 次采样；当前直接截图模式按侧键每次提交一张是用户最新要求。
 - 不加入对题目页面的自动点击/提交、验证码绕过、考试系统规避或任何绕过平台规则的功能；网页 AI 模式只能操作独立调试浏览器中的 ChatGPT / DeepSeek 对话页，并在登录/验证时提示用户，不绕过。
 - 不要把 `DeepSeekSolver` 这个历史类名当成 API 客户端；它现在是本地知识库 + 网页提供方路由。
 
@@ -240,6 +245,8 @@ python -m venv .venv
 | `deepseek_web.py` | 通过 CDP 操作外部 DeepSeek 网页的客户端（独立窗口、截图上传） |
 | `chatgpt_browser.py` | 按需自动启动带调试端口的独立 Microsoft Edge |
 | `browser_cdp.py` | Chrome DevTools Protocol 最小客户端（只用标准库） |
+| `mouse_hotkeys.py` | 全局鼠标侧键/中键监听与拦截（默认 X1/X2 = 手动提交一次） |
+| `image_dedupe.py` | 题目截图的视觉去重缓存（OCR 身份之外的兜底） |
 | `overlay.py` | PyQt5 半透明悬浮窗 |
 | `config.py` | 配置项（AI 主备模式、ChatGPT/DeepSeek 网页、快捷键等；不需要 API Key） |
 | `README.md` | 完整使用说明 |

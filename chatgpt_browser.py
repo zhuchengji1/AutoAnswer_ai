@@ -10,7 +10,7 @@ import time
 import urllib.parse
 from typing import List, Optional
 
-from browser_cdp import http_json
+from browser_cdp import CDPWebSocket, http_json
 
 logger = logging.getLogger(__name__)
 
@@ -127,6 +127,158 @@ def _launch_edge(command: List[str]) -> Optional[subprocess.Popen]:
     except Exception as exc:  # pylint: disable=broad-except
         logger.warning("启动 Microsoft Edge 失败: %s", exc)
         return None
+
+
+def close_chatgpt_browser(cdp_url: str, wait_seconds: float = 10.0) -> bool:
+    """只关闭 AutoAnswer 专用调试 Edge（通过 CDP Browser.close）。
+
+    不使用 taskkill /IM msedge.exe，避免误关用户自己的普通 Edge 窗口。
+    """
+    if not cdp_is_available(cdp_url):
+        return True
+    try:
+        version = http_json(cdp_url, "/json/version", timeout=2.0)
+        connection = CDPWebSocket(
+            version["webSocketDebuggerUrl"], timeout=3.0
+        )
+        try:
+            connection.call("Browser.close", {}, timeout=5.0)
+        except Exception:  # pylint: disable=broad-except
+            # Browser.close 可能来不及回响应就断开，属于正常情况。
+            pass
+        finally:
+            connection.close()
+    except Exception as exc:  # pylint: disable=broad-except
+        logger.warning("关闭网页调试 Edge 失败: %s", exc)
+
+    deadline = time.monotonic() + max(1.0, float(wait_seconds))
+    while time.monotonic() < deadline:
+        if not cdp_is_available(cdp_url, timeout=1.0):
+            return True
+        time.sleep(_POLL_INTERVAL)
+    return not cdp_is_available(cdp_url, timeout=1.0)
+
+
+def _launch_via_start_batch() -> bool:
+    """用资源管理器式 start 命令重启 Edge。
+
+    某些受 Job 限制的进程里，直接 Popen 启动的 Edge 会立刻退出；通过
+    start_chatgpt_browser.bat 的 start "" 启动更可靠，且仍是专用 profile。
+    """
+    batch = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)),
+        "start_chatgpt_browser.bat",
+    )
+    if not os.path.isfile(batch):
+        return False
+    kwargs = {
+        "cwd": os.path.dirname(batch),
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "close_fds": True,
+    }
+    if os.name == "nt":
+        startupinfo = subprocess.STARTUPINFO()
+        startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startupinfo.wShowWindow = 0  # SW_HIDE；不要用 CREATE_NO_WINDOW。
+        kwargs["startupinfo"] = startupinfo
+    try:
+        subprocess.Popen(["cmd.exe", "/c", batch], **kwargs)
+        return True
+    except Exception as exc:  # pylint: disable=broad-except
+        logger.warning("通过 start 命令重启 Edge 失败: %s", exc)
+        return False
+
+
+def _launch_via_powershell_batch() -> bool:
+    """用 PowerShell Start-Process 像资源管理器一样启动专用 Edge。"""
+    batch = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)),
+        "start_chatgpt_browser.bat",
+    )
+    if not os.path.isfile(batch):
+        return False
+    powershell = shutil.which("powershell.exe")
+    if not powershell:
+        system_root = os.environ.get("SystemRoot") or r"C:\Windows"
+        candidate = os.path.join(
+            system_root, "System32", "WindowsPowerShell", "v1.0",
+            "powershell.exe",
+        )
+        if os.path.isfile(candidate):
+            powershell = candidate
+    if not powershell:
+        return False
+    ps_command = (
+        "Start-Process -FilePath 'cmd.exe' "
+        f"-ArgumentList '/c', {batch!r} "
+        f"-WorkingDirectory {os.path.dirname(batch)!r} "
+        "-WindowStyle Hidden"
+    )
+    try:
+        subprocess.Popen(
+            [
+                powershell, "-NoProfile", "-WindowStyle", "Hidden",
+                "-Command", ps_command,
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+        )
+        return True
+    except Exception as exc:  # pylint: disable=broad-except
+        logger.warning("通过 PowerShell 启动调试 Edge 失败: %s", exc)
+        return False
+
+
+def restart_chatgpt_browser(
+    cdp_url: str,
+    chat_url: str = DEFAULT_CHATGPT_URL,
+    *,
+    wait_seconds: float = 20.0,
+    profile_dir: Optional[str] = None,
+) -> bool:
+    """关闭并重新启动专用调试 Edge；登录态由独立用户目录保留。"""
+    if cdp_is_available(cdp_url):
+        if not close_chatgpt_browser(cdp_url):
+            logger.warning(
+                "无法关闭旧的网页调试 Edge，取消自动重启；"
+                "请手动关闭独立调试 Edge 后重试"
+            )
+            return False
+        time.sleep(2.0)
+
+    # 先走资源管理器式启动。直接 Popen 的 Edge 在部分沙盒/Job 环境里
+    # 会立即退出；不要先调用 ensure，否则可能留下一个占用 profile 却不
+    # 开调试端口的 Edge，反而挡住后续启动。
+    launchers = (
+        ("PowerShell", _launch_via_powershell_batch),
+        ("start", _launch_via_start_batch),
+    )
+    for label, launcher in launchers:
+        if not launcher():
+            continue
+        deadline = time.monotonic() + max(10.0, float(wait_seconds))
+        while time.monotonic() < deadline:
+            if cdp_is_available(cdp_url, timeout=1.0):
+                logger.info("网页调试 Edge 已通过 %s 重启", label)
+                return True
+            time.sleep(_POLL_INTERVAL)
+
+    if ensure_chatgpt_browser(
+        cdp_url=cdp_url,
+        chat_url=chat_url,
+        auto_launch=True,
+        wait_seconds=min(15.0, max(3.0, float(wait_seconds))),
+        profile_dir=profile_dir,
+    ):
+        logger.info("网页调试 Edge 已重启")
+        return True
+
+    logger.warning("重启网页调试 Edge 失败")
+    return False
 
 
 def ensure_chatgpt_browser(

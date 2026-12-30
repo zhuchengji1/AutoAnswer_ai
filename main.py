@@ -68,6 +68,22 @@ def pretty_hotkey(hotkey: str) -> str:
     return " + ".join(part.strip().upper() for part in hotkey.split("+"))
 
 
+_MOUSE_BUTTON_LABELS = {
+    "middle": "鼠标中键",
+    "x1": "鼠标X1侧键",
+    "x2": "鼠标X2侧键",
+}
+
+
+def mouse_capture_label() -> str:
+    labels = [
+        _MOUSE_BUTTON_LABELS.get(str(button).lower(), str(button))
+        for button in MOUSE_CAPTURE_BUTTONS
+        if str(button).lower() in _MOUSE_BUTTON_LABELS
+    ]
+    return " / ".join(labels) if labels else "鼠标侧键"
+
+
 def extract_case_task(question_text: str) -> str:
     """从左侧题目文字里提取“你需要回答”这一段最终任务。"""
     if not question_text:
@@ -161,7 +177,11 @@ from PyQt5.QtCore import QThread, pyqtSignal, QObject
 from config import (
     CAPTURE_REGION, HOTKEY_SELECT, HOTKEY_PAUSE,
     HOTKEY_CAPTURE, HOTKEY_CASE, HOTKEY_SELECT_WINDOW, HOTKEY_EXIT,
+    MOUSE_CAPTURE_ENABLED, MOUSE_CAPTURE_BUTTONS,
     SCAN_INTERVAL, SINGLE_QUESTION_MODE, DEDUPE_SIMILARITY,
+    DIRECT_SCREENSHOT_MODE,
+    IMAGE_DEDUPE_ENABLED, IMAGE_DEDUPE_SIMILARITY,
+    IMAGE_DEDUPE_PIXEL_TOLERANCE, IMAGE_DEDUPE_MAX_IMAGES,
     AUTO_START_SCANNING, SCAN_ONLY_WHEN_TARGET_FOREGROUND, CASE_PANEL_RATIOS,
     SAME_QUESTION_MAX_SAMPLES, SAME_QUESTION_SAMPLE_TEMPERATURES,
     AI_PROVIDER_MODE,
@@ -175,6 +195,8 @@ from config import (
 from overlay import AnswerOverlay
 from ocr_engine import OCREngine
 from ai_solver import DeepSeekSolver, AI_ANSWER_SOURCES
+from image_dedupe import ImageDeduper
+from mouse_hotkeys import MouseButtonHook
 from chatgpt_browser import ensure_chatgpt_browser
 from chatgpt_web import ChatGPTWebClient
 from deepseek_web import DeepSeekWebClient
@@ -206,6 +228,7 @@ class HotkeyHandler(QObject):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.mouse_hook = None
 
     def setup_hotkeys(self):
         try:
@@ -223,6 +246,40 @@ class HotkeyHandler(QObject):
             )
         except Exception as e:
             logger.error(f"热键注册失败: {e}")
+        self._setup_mouse_hook()
+
+    def _setup_mouse_hook(self):
+        if not MOUSE_CAPTURE_ENABLED:
+            return
+        try:
+            hook = MouseButtonHook(
+                on_trigger=lambda: self.capture_signal.emit(),
+                buttons=MOUSE_CAPTURE_BUTTONS,
+            )
+            if hook.start():
+                self.mouse_hook = hook
+                logger.info(
+                    "鼠标按键已注册: %s（手动提交一次；按键会被拦截，"
+                    "不触发浏览器默认行为）",
+                    ", ".join(MOUSE_CAPTURE_BUTTONS),
+                )
+            else:
+                logger.warning(
+                    "鼠标按键注册失败: %s", hook.last_error or "未知原因"
+                )
+        except Exception as exc:  # pylint: disable=broad-except
+            logger.warning("鼠标按键注册异常: %s", exc)
+
+    def stop_mouse_hook(self):
+        if self.mouse_hook is not None:
+            try:
+                self.mouse_hook.stop()
+            except Exception:  # pylint: disable=broad-except
+                pass
+            self.mouse_hook = None
+
+    def stop(self):
+        self.stop_mouse_hook()
 
 
 class CaptureThread(QThread):
@@ -234,7 +291,7 @@ class CaptureThread(QThread):
     def __init__(self):
         super().__init__()
         self.running = True
-        self.paused = not AUTO_START_SCANNING
+        self.paused = True if DIRECT_SCREENSHOT_MODE else not AUTO_START_SCANNING
         self.single_shot = False
         self.case_shot = False
         self.sct = None
@@ -263,6 +320,11 @@ class CaptureThread(QThread):
         # 同一道题的多次采样：锚点 -> 样本列表 / 汇总结果
         self.answer_samples: Dict[str, List[Dict]] = {}
         self.answer_final: Dict[str, Dict] = {}
+        self.image_deduper = ImageDeduper(
+            threshold=IMAGE_DEDUPE_SIMILARITY,
+            pixel_tolerance=IMAGE_DEDUPE_PIXEL_TOLERANCE,
+            max_images=IMAGE_DEDUPE_MAX_IMAGES,
+        )
         self.api_count = 0
         self.hit_count = 0
         self.start_time = time.time()
@@ -334,21 +396,52 @@ class CaptureThread(QThread):
             self.sct = mss.MSS()
 
             # 在运行线程中初始化引擎（避免构造时阻塞信号连接）
-            self.ocr = self._init_ocr_engine()
-            if self.ocr is None:
-                logger.error("OCR引擎初始化失败，线程终止")
-                return
+            if not DIRECT_SCREENSHOT_MODE:
+                self.ocr = self._init_ocr_engine()
+                if self.ocr is None:
+                    logger.error("OCR引擎初始化失败，线程终止")
+                    return
+            else:
+                self.ocr = None
 
             self.ai = self._init_ai_solver()
             if self.ai is None:
                 logger.error("AI解题器初始化失败，线程终止")
                 return
 
-            sampling_banner = (
-                "每题 1 次，只上传一次截图"
-                if int(SAME_QUESTION_MAX_SAMPLES) <= 1
-                else f"最多 {SAME_QUESTION_MAX_SAMPLES} 次，"
-                     f"第 {SAME_QUESTION_MAX_SAMPLES} 次汇总"
+            if DIRECT_SCREENSHOT_MODE:
+                sampling_banner = "不适用（每次鼠标侧键都直接上传一张原图）"
+            else:
+                sampling_banner = (
+                    "每题 1 次，只上传一次截图"
+                    if int(SAME_QUESTION_MAX_SAMPLES) <= 1
+                    else f"最多 {SAME_QUESTION_MAX_SAMPLES} 次，"
+                         f"第 {SAME_QUESTION_MAX_SAMPLES} 次汇总"
+                )
+            manual_label = mouse_capture_label()
+            if DIRECT_SCREENSHOT_MODE:
+                auto_scan_banner = (
+                    f"关闭（直接截图模式仅手动：{manual_label}提交一次）"
+                )
+            elif AUTO_START_SCANNING:
+                auto_scan_banner = "启动后自动开始"
+            elif MOUSE_CAPTURE_ENABLED:
+                auto_scan_banner = (
+                    f"关闭（默认手动：{manual_label}识别一次；"
+                    f"{pretty_hotkey(HOTKEY_PAUSE)} 可切换连续扫描）"
+                )
+            else:
+                auto_scan_banner = (
+                    f"关闭（先绑定题目窗口，再按 {pretty_hotkey(HOTKEY_PAUSE)} 开始）"
+                )
+            mouse_line = (
+                f"\n鼠标手动触发: {manual_label} = 提交一次截图 ⚡"
+                "（全局拦截，不触发浏览器默认鼠标行为）"
+                if MOUSE_CAPTURE_ENABLED else ""
+            )
+            direct_line = (
+                "\n截图直传模式: 是（不运行 OCR、不去水印、不做同题去重）"
+                if DIRECT_SCREENSHOT_MODE else ""
             )
             logger.info(f"""
 {'='*50}
@@ -356,8 +449,8 @@ class CaptureThread(QThread):
 {'='*50}
 AI模式: {provider_mode_label(self.ai.provider_mode)}
 识别范围: {self._scope_description()}
-自动连续扫描: {'启动后自动开始' if AUTO_START_SCANNING else '关闭（先绑定题目窗口，再按 Ctrl+F2 开始）'}
-同题采样: {sampling_banner}
+自动连续扫描: {auto_scan_banner}
+同题采样: {sampling_banner}{mouse_line}{direct_line}
 快捷键:
   • {pretty_hotkey(HOTKEY_SELECT)} = 框选屏幕区域
   • {pretty_hotkey(HOTKEY_SELECT_WINDOW)} = 绑定当前题目窗口（识别范围跟随该窗口）
@@ -373,17 +466,23 @@ AI模式: {provider_mode_label(self.ai.provider_mode)}
                     self._maybe_resume_after_case()
                 if self.case_shot:
                     self.case_shot = False
-                    try:
-                        self._process_case_frame()
-                    except Exception as e:
-                        logger.error(f"处理案例页时出错: {e}")
+                    if DIRECT_SCREENSHOT_MODE:
+                        logger.info("直接截图模式不支持案例页，已忽略 Ctrl+Alt+C")
+                    else:
+                        try:
+                            self._process_case_frame()
+                        except Exception as e:
+                            logger.error(f"处理案例页时出错: {e}")
                 elif self.single_shot:
                     self.single_shot = False
                     try:
-                        self._process_frame()
+                        if DIRECT_SCREENSHOT_MODE:
+                            self._process_screenshot_frame()
+                        else:
+                            self._process_frame()
                     except Exception as e:
                         logger.error(f"处理帧时出错: {e}")
-                elif not self.paused:
+                elif not self.paused and not DIRECT_SCREENSHOT_MODE:
                     try:
                         self._process_frame()
                     except Exception as e:
@@ -483,12 +582,38 @@ AI模式: {provider_mode_label(self.ai.provider_mode)}
             return None
 
     @staticmethod
+    def _strip_volatile_ui_text(text: str) -> str:
+        """Remove page clock/countdown lines that change during a scan.
+
+        Some assessment pages put the current wall-clock time and a per-question
+        countdown inside the same panel as the question. OCR includes those
+        lines in ``question``; if they stay in the identity, the same question
+        looks new on every frame and is uploaded repeatedly.
+        """
+        lines = []
+        for line in str(text or "").splitlines():
+            if "当前时间" in line and (
+                "北京时间" in line
+                or re.search(r"\d{1,2}:\d{2}:\d{2}", line)
+            ):
+                continue
+            if re.fullmatch(
+                r"\s*\d{1,4}\s*(?:s|秒)\s*", line, flags=re.IGNORECASE
+            ):
+                continue
+            lines.append(line)
+        return "\n".join(lines)
+
+    @staticmethod
     def _question_key(result: Dict) -> str:
         options = result.get("options") or {}
         option_text = "\n".join(
             f"{key}:{options[key]}" for key in sorted(options)
         )
-        return f"{result.get('question', '')}\n{option_text}"
+        question = CaptureThread._strip_volatile_ui_text(
+            str(result.get("question", ""))
+        )
+        return f"{question}\n{option_text}"
 
     @staticmethod
     def _normalize_text(text: str) -> str:
@@ -763,6 +888,79 @@ AI模式: {provider_mode_label(self.ai.provider_mode)}
                     pass
             return None
 
+    def _process_screenshot_frame(self):
+        """直接截图模式：原图上传 ChatGPT，不经过 OCR/去水印/题目去重。"""
+        if not self.ai:
+            return
+        screenshot_path = None
+        try:
+            region = self._current_region()
+            if region is None:
+                return
+            if not self._target_window_ready():
+                return
+            screenshot = self.sct.grab(region)
+            from PIL import Image
+            img = Image.frombytes(
+                "RGB", screenshot.size, screenshot.bgra, "raw", "BGRX"
+            )
+            screenshot_path = self._save_screenshot_for_ai(img)
+            if not screenshot_path:
+                return
+
+            t0 = time.time()
+            self.status_signal.emit("正在提交截图给 GPT...")
+            answer = self.ai.solve_screenshot(screenshot_path)
+            t1 = time.time()
+
+            if answer.get("source") in AI_ANSWER_SOURCES:
+                self.api_count += 1
+
+            if answer.get("fatal"):
+                fatal_message = (
+                    "ChatGPT 发送状态未确认，已暂停；"
+                    "请检查对话后重启程序"
+                )
+                self._fatal_status_message = fatal_message
+                logger.error(fatal_message)
+                self.paused = True
+
+            result = {
+                "is_valid": True,
+                "question": "（手动截图）",
+                "options": {},
+                "question_type": "screenshot",
+                "raw_text": "",
+                "question_anchor": "",
+                "options_auto_labeled": False,
+            }
+            item = self._build_answer_item(
+                answer, result, [], 1, False
+            )
+            self.result_signal.emit(item)
+
+            logger.info(
+                "✅ 截图直传完成: 【%s】 | 来源: %s | 耗时: %.2fs",
+                self._answer_display(answer, result),
+                answer.get("source", "unknown"),
+                t1 - t0,
+            )
+            runtime = time.time() - self.start_time
+            stats = (
+                f"截图直传 | 运行: {int(runtime)}s | "
+                f"AI调用: {self.api_count}次"
+            )
+            fatal_message = getattr(self, "_fatal_status_message", "")
+            self.status_signal.emit(fatal_message or stats)
+        except Exception as exc:  # pylint: disable=broad-except
+            logger.error("截图直传处理失败: %s", exc)
+        finally:
+            if screenshot_path:
+                try:
+                    os.remove(screenshot_path)
+                except OSError:
+                    pass
+
     def _process_frame(self):
         """处理单帧：默认按单题模式识别；可在 config.py 切回多题模式。"""
         if not self.ocr or not self.ai:
@@ -808,6 +1006,10 @@ AI模式: {provider_mode_label(self.ai.provider_mode)}
             if self._is_similar_frame(signature) and not self._should_resample(results):
                 return
             self.last_text = signature
+
+            visual_match = None
+            if IMAGE_DEDUPE_ENABLED and len(results) == 1:
+                visual_match = self.image_deduper.match(img)
 
             if self._uses_web_screenshot():
                 screenshot_path = self._save_screenshot_for_ai(img)
@@ -855,6 +1057,16 @@ AI模式: {provider_mode_label(self.ai.provider_mode)}
                         logger.info(
                             "↺ 第%d题使用已汇总答案（%d次采样）",
                             index, len(samples)
+                        )
+                    elif visual_match is not None:
+                        answer = dict(visual_match.answer)
+                        self.answer_final[anchor] = dict(answer)
+                        item_sampling_final = True
+                        logger.info(
+                            "↺ 第%d题命中图像相似缓存（相似度 %.2f%%，"
+                            "第%d张参考图；本次不上传）",
+                            index, visual_match.score * 100.0,
+                            visual_match.index + 1,
                         )
                     elif len(samples) >= item_max_samples:
                         answer = self._aggregate_samples(samples, result)
@@ -978,6 +1190,15 @@ AI模式: {provider_mode_label(self.ai.provider_mode)}
                     if cached is not None:
                         answer = dict(cached)
                         logger.info("↺ 第%d题命中缓存", index)
+                    elif visual_match is not None:
+                        answer = dict(visual_match.answer)
+                        self.answer_cache[key] = dict(answer)
+                        logger.info(
+                            "↺ 第%d题命中图像相似缓存（相似度 %.2f%%，"
+                            "第%d张参考图；本次不上传）",
+                            index, visual_match.score * 100.0,
+                            visual_match.index + 1,
+                        )
                     else:
                         self.status_signal.emit(f"正在解题 {index}/{total}...")
                         t3 = time.time()
@@ -1021,6 +1242,16 @@ AI模式: {provider_mode_label(self.ai.provider_mode)}
                                 "   解析: %s", str(answer.get('detail'))[:50]
                             )
                     item_sampling_final = False
+
+                if (
+                    IMAGE_DEDUPE_ENABLED
+                    and len(results) == 1
+                    and visual_match is None
+                    and answer
+                    and answer.get("answer") not in ("?", "", None)
+                    and answer.get("source") != "error"
+                ):
+                    self.image_deduper.remember(img, answer)
 
                 item = self._build_answer_item(
                     answer, result, samples, item_max_samples,
@@ -1305,29 +1536,54 @@ class AutoAnswerApp:
 
         # 启动线程
         self.thread.start()
-        if AUTO_START_SCANNING:
+        if DIRECT_SCREENSHOT_MODE:
+            status_prefix = (
+                f"状态：直接截图模式（{mouse_capture_label()} 提交一次截图）"
+            )
+        elif AUTO_START_SCANNING:
             status_prefix = "状态：连续扫描中 ▶"
+        elif MOUSE_CAPTURE_ENABLED:
+            status_prefix = (
+                f"状态：手动模式（{mouse_capture_label()} 识别一次；"
+                f"{pretty_hotkey(HOTKEY_PAUSE)} 切换连续扫描）"
+            )
         else:
             status_prefix = (
                 f"状态：已暂停（先 {pretty_hotkey(HOTKEY_SELECT_WINDOW)} 绑定题目窗口，"
                 f"再 {pretty_hotkey(HOTKEY_PAUSE)} 开始）"
             )
-        self.overlay.update_status(
-            f"{status_prefix} | "
-            f"{pretty_hotkey(HOTKEY_PAUSE)} 暂停/开始 / "
-            f"{pretty_hotkey(HOTKEY_CASE)} 案例 / "
-            f"{pretty_hotkey(HOTKEY_SELECT_WINDOW)} 绑定窗口"
-        )
+        if DIRECT_SCREENSHOT_MODE:
+            status_suffix = (
+                f"{mouse_capture_label()} 提交 / "
+                f"{pretty_hotkey(HOTKEY_SELECT_WINDOW)} 绑定窗口 / "
+                f"{pretty_hotkey(HOTKEY_EXIT)} 退出"
+            )
+        else:
+            status_suffix = (
+                f"{pretty_hotkey(HOTKEY_PAUSE)} 暂停/开始 / "
+                f"{pretty_hotkey(HOTKEY_CASE)} 案例 / "
+                f"{pretty_hotkey(HOTKEY_SELECT_WINDOW)} 绑定窗口"
+            )
+        self.overlay.update_status(f"{status_prefix} | {status_suffix}")
         logger.info("应用启动完成")
 
     def _on_capture(self):
         """手动触发一次识别（主线程）"""
-        logger.info("⚡ 手动触发识别...")
-        self.overlay.show_message("正在识别...")
+        if DIRECT_SCREENSHOT_MODE:
+            logger.info("⚡ 手动触发截图提交给 GPT...")
+            self.overlay.show_message("正在提交截图给 GPT...")
+        else:
+            logger.info("⚡ 手动触发识别...")
+            self.overlay.show_message("正在识别...")
         self.thread.trigger_capture()
 
     def _on_case(self):
         """手动触发案例分析（主线程）"""
+        if DIRECT_SCREENSHOT_MODE:
+            message = "直接截图模式不支持案例页，请按鼠标侧键提交普通题目"
+            logger.info(message)
+            self.overlay.show_message(message)
+            return
         logger.info("⚡ 手动触发案例分析...")
         if not self.thread.paused:
             self.thread.paused = True
@@ -1399,17 +1655,37 @@ class AutoAnswerApp:
             self.overlay.show_message("窗口绑定保存失败 ✗")
             return
 
-        self.overlay.show_message(
-            f"已绑定窗口：{title[:24]}（按 {pretty_hotkey(HOTKEY_PAUSE)} 开始）"
-        )
+        if DIRECT_SCREENSHOT_MODE:
+            self.overlay.show_message(
+                f"已绑定窗口：{title[:24]}（{mouse_capture_label()} 提交一次截图）"
+            )
+        elif MOUSE_CAPTURE_ENABLED and not AUTO_START_SCANNING:
+            self.overlay.show_message(
+                f"已绑定窗口：{title[:24]}（{mouse_capture_label()} 识别一次，"
+                f"{pretty_hotkey(HOTKEY_PAUSE)} 连续扫描）"
+            )
+        else:
+            self.overlay.show_message(
+                f"已绑定窗口：{title[:24]}（按 {pretty_hotkey(HOTKEY_PAUSE)} 开始）"
+            )
         logger.info("已绑定窗口: %s (hwnd=%s)", title, hwnd)
 
     def _on_toggle_pause(self):
         """切换暂停状态（主线程）"""
+        if DIRECT_SCREENSHOT_MODE:
+            message = "直接截图模式仅手动：按鼠标侧键提交一次；连续扫描已关闭"
+            logger.info(message)
+            self.overlay.show_message(message)
+            return
         is_paused = self.thread.pause()
         if is_paused:
+            mouse_hint = (
+                f"{mouse_capture_label()} 普通识别 / "
+                if MOUSE_CAPTURE_ENABLED else
+                f"{pretty_hotkey(HOTKEY_CAPTURE)} 普通识别 / "
+            )
             status = (
-                f"已暂停 ⏸ | {pretty_hotkey(HOTKEY_CAPTURE)} 普通识别 / "
+                f"已暂停 ⏸ | {mouse_hint}"
                 f"{pretty_hotkey(HOTKEY_CASE)} 案例分析"
             )
         else:
@@ -1430,6 +1706,7 @@ class AutoAnswerApp:
         logger.info(f"AI调用次数: {self.thread.api_count}")
         logger.info(f"本地库命中: {self.thread.hit_count}")
 
+        self.hotkey_handler.stop()
         self.thread.stop()
         self.thread.wait(3000)
         self.app.quit()

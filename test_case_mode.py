@@ -695,11 +695,18 @@ def test_deepseek_web_single_answer() -> bool:
 def test_ocr_identity_dedupes_same_question() -> bool:
     class Shot:
         size = (64, 48)
-        bgra = b"\x00" * (64 * 48 * 4)
+
+        def __init__(self, fill: int):
+            self.bgra = bytes([fill]) * (64 * 48 * 4)
 
     class FakeSct:
+        def __init__(self):
+            self.calls = 0
+
         def grab(self, region):
-            return Shot()
+            self.calls += 1
+            # 前两帧是同一道题、画面相同；第三帧是另一道题，画面也不同。
+            return Shot(0 if self.calls <= 2 else 255)
 
     class StaleAnchorOCR:
         def __init__(self):

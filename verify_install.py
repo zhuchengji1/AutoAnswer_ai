@@ -107,7 +107,11 @@ def main() -> int:
         "  - Keep the debug Edge window(s) open while using the app. "
         "The browser never stores a plaintext API key."
     )
-    print("Next: start.bat, bind the question window (Ctrl+Alt+B), then Ctrl+F2.")
+    print(
+        "Next: start.bat, bind the question window (Ctrl+Alt+B), then "
+        "click a mouse side button (X1/X2) once per question (or Ctrl+F3); "
+        "it sends the raw screenshot to GPT (no OCR)."
+    )
     return 0
 
 

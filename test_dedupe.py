@@ -34,6 +34,32 @@ def main() -> int:
     if worker._is_similar_frame(different):
         print("FAIL: different question wrongly treated as same")
         return 1
+
+    q11 = {
+        "question": (
+            "COSMX冠宇\n"
+            "当前时间：2026-12-3015:43:43（北京时间）\n"
+            "您好测试用户\n第11题\n72s\n数据雕塑是一种新兴的艺术形式。"
+        ),
+        "options": {"A": "数据雕塑展览后，部分观众开始讨论数据隐私。"},
+    }
+    q11_next = {
+        "question": (
+            "COSMX冠宇\n"
+            "当前时间：2026-12-3015:43:59（北京时间）\n"
+            "您好测试用户\n第11题\n56s\n数据雕塑是一种新兴的艺术形式。"
+        ),
+        "options": {"A": "数据雕塑展览后，部分观众开始讨论数据隐私。"},
+    }
+    key_a = CaptureThread._question_key(q11)
+    key_b = CaptureThread._question_key(q11_next)
+    print("clock/timer removed:", key_a == key_b)
+    if key_a != key_b:
+        print("FAIL: changing clock/timer changes question identity")
+        return 1
+    if "当前时间" in key_a or "72s" in key_a:
+        print("FAIL: volatile UI text remained in question identity")
+        return 1
     print("PASS: fuzzy dedupe works")
     return 0
 

@@ -265,6 +265,69 @@ class DeepSeekSolver:
         api_result.setdefault("question_type", question_type)
         return api_result
 
+    def solve_screenshot(self, image_path: str) -> Dict:
+        """直接把一张原图交给网页 AI；本地不做 OCR、不解析题目、不去重。"""
+        if not image_path or not os.path.isfile(image_path):
+            return {
+                "answer": "?",
+                "detail": "截图文件不存在",
+                "source": "error",
+                "question_type": "screenshot",
+            }
+        system_prompt = (
+            "你是答题助手。请直接根据用户上传的题目截图作答，自行判断题型。"
+            "单选题只写一个选项标记；多选题写全部正确选项标记并用逗号分隔；"
+            "判断题写“正确”或“错误”；填空题写应填内容；"
+            "开放题分点作答。解析用编号分点说明理由，最后给答案。"
+            "不要复述题目，不要描述截图，不要回答或重复对话历史里的旧题目。"
+            "如果选项没有 A/B/C/D 标签，答案和解析中使用“第一个选项”等中文序号。"
+        )
+        image_prompt = (
+            "请只看本条消息中新上传的截图，回答截图中的题目。"
+            "不要回答或重复对话历史里的旧题目和旧答案；不要复述题目，不要描述截图。"
+            "请先判断题型，再严格按下面的格式输出（解析在前、答案最后）：\n"
+            "解析：\n"
+            "1. <理由/依据>\n"
+            "2. <理由/依据>\n"
+            "3. <理由/依据>\n"
+            "答案：..."
+        )
+        try:
+            completion = self.router.complete(
+                system_prompt=system_prompt,
+                user_prompt="",
+                temperature=0.0,
+                max_tokens=self.OBJECTIVE_MAX_TOKENS,
+                timeout=self.TIMEOUT,
+                image_path=image_path,
+                image_prompt=image_prompt,
+            )
+            content = str(completion.text or "").strip()
+            if not content:
+                return {
+                    "answer": "?",
+                    "detail": "网页 AI 返回空响应",
+                    "source": "error",
+                    "question_type": "screenshot",
+                }
+            parsed = self._parse_response(
+                content, "screenshot", {}, False, source=completion.source
+            )
+            if parsed.get("answer") in ("?", "", None):
+                parsed["answer"] = content[:2000]
+            parsed["question_type"] = "screenshot"
+            return parsed
+        except Exception as exc:  # pylint: disable=broad-except
+            fatal = bool(getattr(exc, "no_retry", False))
+            logger.error("截图直传网页 AI 失败: %s", exc)
+            return {
+                "answer": "?",
+                "detail": f"网页AI失败: {str(exc)[:30]}",
+                "source": "error",
+                "fatal": fatal,
+                "question_type": "screenshot",
+            }
+
     def _build_image_prompt(
         self, question_type: str, options_auto_labeled: bool,
         batch_index: int = 1, batch_total: int = 1,

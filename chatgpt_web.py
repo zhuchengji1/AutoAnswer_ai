@@ -44,6 +44,12 @@ class ChatGPTWebSubmissionUnconfirmed(ChatGPTWebError):
     no_retry = True
 
 
+class ChatGPTWebPageRecoveryFailed(ChatGPTWebError):
+    """页面/截图上传异常，自动重启 Edge 并换新对话后仍然失败。"""
+
+    no_retry = True
+
+
 def _normalize_ws(text: str) -> str:
     return " ".join((text or "").replace("\u00a0", " ").split())
 
@@ -527,7 +533,7 @@ _CHATGPT_STATE_JS = r"""
   ).length;
   const wholeBody = (document.body && document.body.innerText) || "";
   const conversationLoading = wholeBody.includes("正在加载 ChatGPT 对话");
-  const conversationUnavailable = /无法加载此对话|找不到此对话|对话不存在|Conversation (?:not found|unavailable)|couldn.t load/i.test(
+  const conversationUnavailable = /无法加载(?:此?\s*ChatGPT\s*)?(?:对话|历史记录)|找不到此对话|对话不存在|Conversation (?:not found|unavailable)|couldn.t load/i.test(
     wholeBody
   );
 
@@ -609,6 +615,7 @@ class ChatGPTWebClient:
         # 防止 ChatGPT 已收到问题却因页面状态识别失败而被重复上传。
         self._send_state_uncertain = False
         self._conversation_has_messages = False
+        self._force_new_chat = False
 
     # ------------------------------------------------------------------
     # CDP 连接与页面选择
@@ -845,10 +852,13 @@ class ChatGPTWebClient:
                 continue
             last_state = state
             self._check_page_failures(state)
+            if state.get("conversationUnavailable"):
+                raise ChatGPTConversationUnavailable(
+                    "ChatGPT 页面提示当前对话无法加载（历史过长或页面异常）。"
+                )
             if (
                 state.get("composerFound")
                 and not state.get("conversationLoading")
-                and not state.get("conversationUnavailable")
             ):
                 return state
             time.sleep(self.poll_interval)
@@ -1011,6 +1021,84 @@ class ChatGPTWebClient:
         raise ChatGPTWebError(
             "打开 ChatGPT 新对话后没有出现空白聊天输入框。"
         )
+
+    @staticmethod
+    def _is_recoverable_page_error(exc: BaseException) -> bool:
+        """页面没加载好/截图上传入口异常时，可重启 Edge 后换新对话重试。"""
+        if isinstance(
+            exc,
+            (
+                ChatGPTWebLoginRequired,
+                ChatGPTWebVerificationRequired,
+                ChatGPTWebSubmissionUnconfirmed,
+            ),
+        ):
+            return False
+        if isinstance(exc, (
+            ChatGPTConversationUnavailable,
+            TimeoutError,
+            socket.timeout,
+            CDPError,
+        )):
+            return True
+        if not isinstance(exc, ChatGPTWebError):
+            return False
+        text = str(exc)
+        markers = (
+            "找不到 ChatGPT 聊天输入框",
+            "截图上传到 ChatGPT 未确认",
+            "无法确认 ChatGPT 输入框内容",
+            "向 ChatGPT 输入框写入问题失败",
+            "无法连接 ChatGPT 调试浏览器",
+            "读取 ChatGPT 调试浏览器信息失败",
+            "ChatGPT 页面脚本异常",
+            "ChatGPT 对话历史尚未加载完成",
+        )
+        return any(marker in text for marker in markers)
+
+    def _restart_browser_for_recovery(self) -> bool:
+        """失败恢复：重启专用调试 Edge，并准备一个全新的时间对话。"""
+        try:
+            from chatgpt_browser import restart_chatgpt_browser
+        except Exception as exc:  # pylint: disable=broad-except
+            logger.warning("无法导入浏览器重启工具: %s", exc)
+            return False
+        try:
+            restarted = restart_chatgpt_browser(
+                self.cdp_url, self.chat_url
+            )
+        except Exception as exc:  # pylint: disable=broad-except
+            logger.warning("重启专用 Edge 异常: %s", exc)
+            return False
+        if not restarted:
+            return False
+        self._target_id = None
+        self._conversation_url = None
+        self._session_chat_ready = False
+        self._conversation_has_messages = False
+        self._pending_fallback_title = None
+        self._force_new_chat = True
+        logger.warning(
+            "ChatGPT 页面/截图上传异常，已重启专用 Edge；"
+            "下一次尝试会新建一个时间命名的对话继续本题"
+        )
+        return True
+
+    def _start_new_chat_session(
+        self, conn: CDPWebSocket, current: Optional[Dict] = None
+    ) -> Dict:
+        """新建一个时间命名的对话，并把它固定为本次运行的新对话。"""
+        state = self._prepare_new_chat(conn, current or {})
+        self._session_chat_ready = True
+        self._conversation_url = None
+        self._conversation_has_messages = False
+        self._force_new_chat = False
+        self._pending_fallback_title = self._timestamp_title()
+        logger.info(
+            "已新建 ChatGPT 对话；后续问题将复用它，首轮完成后按时间命名为 %s",
+            self._pending_fallback_title,
+        )
+        return state
 
     def _rename_conversation(
         self, conn: CDPWebSocket, title: str
@@ -1725,6 +1813,56 @@ class ChatGPTWebClient:
     # ------------------------------------------------------------------
     def ask(self, prompt: str, timeout: Optional[float] = None,
             image_path: Optional[str] = None) -> str:
+        """向 ChatGPT 网页发送消息；页面/上传异常时自动重启 Edge 再试一次。"""
+        prompt = str(prompt or "").strip()
+        if not prompt:
+            raise ChatGPTWebError("提示词为空")
+        if image_path and not os.path.isfile(os.path.abspath(image_path)):
+            raise ChatGPTWebError(f"截图文件不存在：{image_path}")
+        if timeout is not None:
+            self.timeout = max(1.0, float(timeout))
+        if self._send_state_uncertain:
+            raise ChatGPTWebSubmissionUnconfirmed(
+                "上一次 ChatGPT 消息可能已经发送但未确认回复。"
+                "为避免重复提问，当前程序不再自动发送；"
+                "请检查 ChatGPT 对话后重启程序再继续。"
+            )
+
+        for attempt in range(2):
+            try:
+                return self._ask_once(
+                    prompt, image_path=image_path
+                )
+            except (
+                ChatGPTWebLoginRequired,
+                ChatGPTWebVerificationRequired,
+                ChatGPTWebSubmissionUnconfirmed,
+            ):
+                raise
+            except Exception as exc:  # pylint: disable=broad-except
+                if not self._is_recoverable_page_error(exc):
+                    raise
+                if attempt >= 1:
+                    raise ChatGPTWebPageRecoveryFailed(
+                        "ChatGPT 页面/截图上传异常，自动重启 Edge 并新建时间对话后"
+                        f"仍然失败：{exc}"
+                    ) from exc
+                logger.warning(
+                    "ChatGPT 页面或截图上传异常：%s。"
+                    "开始重启专用 Edge 并新建时间对话重试本题。",
+                    exc,
+                )
+                if not self._restart_browser_for_recovery():
+                    raise ChatGPTWebPageRecoveryFailed(
+                        "ChatGPT 页面/截图上传异常，自动重启专用 Edge 失败："
+                        f"{exc}"
+                    ) from exc
+        raise ChatGPTWebPageRecoveryFailed(
+            "ChatGPT 页面恢复失败"
+        )
+
+    def _ask_once(self, prompt: str, timeout: Optional[float] = None,
+                  image_path: Optional[str] = None) -> str:
         """向 ChatGPT 网页发送消息（可同时上传截图）并返回完整回复文本。"""
         prompt = str(prompt or "").strip()
         if not prompt:
@@ -1743,53 +1881,65 @@ class ChatGPTWebClient:
         conn = self._open_connection()
         try:
             self._ensure_chat_page(conn)
-            state = self._wait_for_ready(conn)
-            self._check_page_failures(state)
-            if (
-                self._conversation_has_messages
-                and self._session_chat_ready
-                and self._conversation_url
-            ):
-                state = self._wait_for_history_loaded(conn, state)
-            if self.target_conversation_url and not self._session_chat_ready:
-                try:
-                    state = self._prepare_target_conversation(conn, state)
-                except ChatGPTConversationUnavailable as exc:
-                    fallback_title = self._timestamp_title()
-                    logger.warning(
-                        "无法打开指定的 ChatGPT 对话：%s。"
-                        "本次将新建对话，并按时间命名为 %s；"
-                        "同一次运行的所有截图仍固定走这个新对话。",
-                        exc, fallback_title,
-                    )
-                    state = self._prepare_new_chat(conn, state)
-                    self._conversation_url = None
-                    self._conversation_has_messages = False
-                    self._pending_fallback_title = fallback_title
-                else:
-                    self._conversation_url = (
-                        self.target_conversation_url
-                    )
-                    self._conversation_has_messages = bool(
-                        (state or {}).get("messages")
-                    )
-                self._session_chat_ready = True
-            elif self.new_chat_per_session and not self._session_chat_ready:
-                state = self._prepare_new_chat(conn, state)
-                self._session_chat_ready = True
-                self._conversation_url = None
-                self._conversation_has_messages = False
-                self._pending_fallback_title = self._timestamp_title()
-                logger.info(
-                    "本次运行已新建 ChatGPT 对话；后续问题将复用该对话，"
-                    "首轮完成后按时间命名为 %s",
-                    self._pending_fallback_title,
+            recovered = False
+            try:
+                state = self._wait_for_ready(conn)
+            except ChatGPTConversationUnavailable as exc:
+                logger.warning(
+                    "当前 ChatGPT 对话无法加载：%s。"
+                    "自动新建一个按时间命名的对话继续，避免页面卡死。",
+                    exc,
                 )
+                try:
+                    current_state = self._state(conn) or {}
+                except Exception:  # pylint: disable=broad-except
+                    current_state = {}
+                state = self._start_new_chat_session(conn, current_state)
+                recovered = True
             else:
-                if not self._session_chat_ready:
+                self._check_page_failures(state)
+            if not recovered:
+                if (
+                    self._conversation_has_messages
+                    and self._session_chat_ready
+                    and self._conversation_url
+                ):
+                    state = self._wait_for_history_loaded(conn, state)
+                if self._force_new_chat:
+                    state = self._start_new_chat_session(conn, state)
+                elif (
+                    self.target_conversation_url
+                    and not self._session_chat_ready
+                ):
+                    try:
+                        state = self._prepare_target_conversation(conn, state)
+                    except ChatGPTConversationUnavailable as exc:
+                        fallback_title = self._timestamp_title()
+                        logger.warning(
+                            "无法打开指定的 ChatGPT 对话：%s。"
+                            "本次将新建对话，并按时间命名为 %s；"
+                            "同一次运行的所有截图仍固定走这个新对话。",
+                            exc, fallback_title,
+                        )
+                        state = self._prepare_new_chat(conn, state)
+                        self._conversation_url = None
+                        self._conversation_has_messages = False
+                        self._pending_fallback_title = fallback_title
+                    else:
+                        self._conversation_url = (
+                            self.target_conversation_url
+                        )
+                        self._conversation_has_messages = bool(
+                            (state or {}).get("messages")
+                        )
                     self._session_chat_ready = True
-                    self._remember_current_conversation(state)
-                state = self._prepare_session_reuse(conn, state)
+                elif self.new_chat_per_session and not self._session_chat_ready:
+                    state = self._start_new_chat_session(conn, state)
+                else:
+                    if not self._session_chat_ready:
+                        self._session_chat_ready = True
+                        self._remember_current_conversation(state)
+                    state = self._prepare_session_reuse(conn, state)
             try:
                 return self._submit_and_wait(
                     conn, prompt, state, image_path=image_path
@@ -1807,6 +1957,7 @@ __all__ = [
     "ChatGPTWebError",
     "ChatGPTConversationUnavailable",
     "ChatGPTWebSubmissionUnconfirmed",
+    "ChatGPTWebPageRecoveryFailed",
     "ChatGPTWebLoginRequired",
     "ChatGPTWebVerificationRequired",
 ]

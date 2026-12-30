@@ -119,6 +119,12 @@ HOTKEY_CASE = "ctrl+alt+c"          # 案例分析页：按轮次给提问模板
 HOTKEY_SELECT_WINDOW = "ctrl+alt+b"    # 绑定当前前台窗口（不用 Ctrl+F4，避免误关浏览器标签页）
 HOTKEY_EXIT = "ctrl+q"              # 退出
 
+# 鼠标手动触发：默认用鼠标侧键 X1/X2 触发一次普通识别（等价 Ctrl+F3）。
+# 所有按键走全局低层鼠标钩子并被拦截，浏览器不会收到侧键后退/前进；
+# 程序退出后恢复。支持 "x1" / "x2" / "middle"，可填多个。
+MOUSE_CAPTURE_ENABLED = True
+MOUSE_CAPTURE_BUTTONS = ("x1", "x2")
+
 # 扫描间隔（秒）
 SCAN_INTERVAL = 1.0
 
@@ -143,8 +149,25 @@ SCAN_ONLY_WHEN_TARGET_FOREGROUND = True
 # 如果以后需要一屏多题模式，可改为 False
 SINGLE_QUESTION_MODE = True
 
+# 直接截图模式：按鼠标侧键时只截图，不运行 OCR、不去水印、不做题号/同题去重，
+# 直接把原始截图提交给 ChatGPT 网页，并把回复显示在悬浮窗。
+# True = 当前的手动截图直传模式；False = 旧的 OCR/去重/自动扫描模式。
+DIRECT_SCREENSHOT_MODE = True
+
 # 页面文字基本没变时跳过重复识别：前后文字相似度达到该值就不再重新作答（0~1，越大越严格）
 DEDUPE_SIMILARITY = 0.90
+
+# 题目截图像素去重（按当前用户要求改为 99%）。
+# 比较当前目标窗口截图与本次运行中已处理题目的截图：
+# 相同像素比例达到 IMAGE_DEDUPE_SIMILARITY 时，认为同题并复用上次答案。
+# 注意：整张截图包含浏览器栏、水印和固定模板，不同题目的像素相似度也可能很高；
+# 实测 20 道不同题目在 95% 阈值下会被合并成 2 组；99% 阈值下这 20 题未见误合并。
+# 像素容差 10：每个通道差值 <=10 就认为该像素相同，避免时钟、倒计时、抗锯齿和
+# 截图压缩造成的微小差异让同一题匹配失败。设为 0 则要求每个通道完全相同。
+IMAGE_DEDUPE_ENABLED = True
+IMAGE_DEDUPE_SIMILARITY = 0.99
+IMAGE_DEDUPE_PIXEL_TOLERANCE = 10
+IMAGE_DEDUPE_MAX_IMAGES = 30
 
 # 案例页三栏的宽度比例（左：题目，中：AI协作区，右：初步观点）
 # 按浏览器页面内容区域宽度划分；如果页面版式改变可微调。
